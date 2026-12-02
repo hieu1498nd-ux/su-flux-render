@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SU Gemini Render Studio</title>
+  <link rel="stylesheet" href="studio.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="2" y="2" width="20" height="20" rx="4" fill="#20242B" stroke="#E09132" stroke-width="2"/>
+        <path d="M6 16L10.5 11.5L13.5 14.5L17.5 10L19 12V17H6V16Z" fill="#E09132"/>
+        <circle cx="9" cy="8.5" r="1.7" fill="#EDF0F5"/>
+      </svg>
+      <span class="brand-title">SU Gemini Render</span>
+      <span class="meta-sep" aria-hidden="true">/</span>
+      <span id="model-title" class="model-name" title="File SketchUp đang mở">Đang kết nối SketchUp…</span>
+    </div>
+
+    <nav class="view-tabs" role="tablist" aria-label="Chế độ hiển thị">
+      <button type="button" role="tab" id="tab-viewport" data-mode="viewport" aria-selected="true">Viewport</button>
+      <button type="button" role="tab" id="tab-result" data-mode="result" aria-selected="false" disabled>Kết quả</button>
+      <button type="button" role="tab" id="tab-compare" data-mode="compare" aria-selected="false" disabled>So sánh</button>
+    </nav>
+
+    <div class="topbar-right">
+      <button type="button" id="btn-settings" class="btn btn-secondary">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+        </svg>
+        <span id="settings-label">Cài đặt API</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="stage-column" aria-label="Khung xem ảnh">
+      <div class="stage-bar">
+        <div class="stage-bar-left">
+          <button type="button" id="btn-capture" class="btn btn-secondary">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+              <polyline points="21 3 21 9 15 9"/>
+            </svg>
+            Chụp lại Viewport
+          </button>
+          <span id="stage-meta" class="stage-meta">Chưa có ảnh viewport</span>
+        </div>
+
+        <div id="result-actions" class="stage-bar-right hidden">
+          <button type="button" id="btn-swap-compare" class="btn btn-ghost hidden">Đổi bên</button>
+          <button type="button" id="btn-center-compare" class="btn btn-ghost hidden">Căn giữa</button>
+          <button type="button" id="btn-restore-settings" class="btn btn-ghost">Nạp lại thông số</button>
+          <button type="button" id="btn-save-image" class="btn btn-secondary">Lưu ảnh</button>
+          <button type="button" id="btn-delete-history" class="btn btn-danger-ghost">Xóa</button>
+        </div>
+      </div>
+
+      <div id="alert-banner" class="alert-banner hidden" role="status" aria-live="polite">
+        <span id="alert-text"></span>
+        <div class="alert-actions">
+          <button type="button" id="btn-alert-settings" class="btn btn-small hidden">Nhập API Key</button>
+          <button type="button" id="btn-alert-close" class="btn btn-ghost btn-small" aria-label="Đóng thông báo">Đóng</button>
+        </div>
+      </div>
+
+      <div class="stage-canvas" id="stage-canvas">
+        <div id="empty-stage" class="empty-stage">
+          <p class="empty-title">Chưa chụp viewport SketchUp</p>
+          <p class="empty-desc">Nhấn "Chụp lại Viewport" để lấy khung hình hiện tại từ SketchUp 2022.</p>
+        </div>
+
+        <!-- Viewport + Crop frame -->
+        <div id="viewport-wrap" class="image-wrap hidden">
+          <img id="viewport-img" alt="Ảnh chụp viewport SketchUp hiện tại">
+          <div id="crop-overlay" class="crop-overlay hidden" aria-label="Khung cắt ảnh theo tỉ lệ">
+            <div id="crop-box" class="crop-box" title="Kéo khung để chọn vùng render">
+              <span id="crop-label" class="crop-label"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Single Result viewer -->
+        <div id="result-wrap" class="image-wrap hidden">
+          <img id="result-img" alt="Ảnh render từ Gemini">
+        </div>
+
+        <!-- Before / After Compare viewer -->
+        <div id="compare-wrap" class="compare-wrap hidden">
+          <img id="compare-right-img" class="compare-img" alt="Ảnh bên phải để so sánh">
+          <div id="compare-left-clip" class="compare-left-clip">
+            <img id="compare-left-img" class="compare-img" alt="Ảnh bên trái để so sánh">
+          </div>
+          <div id="compare-divider" class="compare-divider" aria-hidden="true">
+            <div class="compare-handle">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="15 18 9 12 15 6"/>
+              </svg>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="9 18 15 12 9 6"/>
+              </svg>
+            </div>
+          </div>
+          <span id="compare-label-left" class="compare-tag compare-tag-left">Ảnh gốc SketchUp</span>
+          <span id="compare-label-right" class="compare-tag compare-tag-right">Ảnh Render AI</span>
+          <input id="compare-range" class="compare-range" type="range" min="0" max="100" value="50" aria-label="Kéo để so sánh ảnh gốc và ảnh render">
+        </div>
+
+        <!-- Active rendering overlay -->
+        <div id="render-overlay" class="render-overlay hidden" role="status" aria-live="polite">
+          <div class="render-overlay-box">
+            <div class="spinner" aria-hidden="true"></div>
+            <div class="render-overlay-copy">
+              <p id="render-status-title" class="render-status-title">Đang render bằng Gemini…</p>
+              <p id="render-status-sub" class="render-status-sub">0.0s · SketchUp vẫn thao tác bình thường</p>
+            </div>
+            <button type="button" id="btn-cancel-render" class="btn btn-secondary btn-small">Hủy</button>
+          </div>
+        </div>
+      </div>
+
+      <section class="history-bar" aria-label="Lịch sử render của file hiện tại">
+        <div class="history-header">
+          <span class="history-title">Lịch sử render</span>
+          <span id="history-count" class="history-count">0 ảnh</span>
+        </div>
+        <div id="history-list" class="history-list">
+          <div class="history-empty">Chưa có ảnh render nào cho file SketchUp này.</div>
+        </div>
+      </section>
+    </section>
+
+    <aside class="inspector" aria-label="Bảng thông số render">
+      <div class="inspector-scroll">
+        <div class="inspector-head">
+          <h2>Thiết lập render</h2>
+          <button type="button" id="btn-reset" class="btn btn-ghost btn-small">Mặc định</button>
+        </div>
+
+        <section class="group">
+          <div class="field">
+            <label for="opt-space">Không gian</label>
+            <select id="opt-space">
+              <option value="auto">Tự động nhận diện</option>
+              <option value="living_room">Phòng khách</option>
+              <option value="kitchen">Phòng bếp</option>
+              <option value="bedroom">Phòng ngủ</option>
+              <option value="dining_room">Phòng ăn</option>
+              <option value="bathroom">Phòng tắm / WC</option>
+              <option value="office">Văn phòng / Làm việc</option>
+              <option value="exterior">Ngoại thất công trình</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <span class="field-label">Mức độ can thiệp</span>
+            <div class="segmented" role="radiogroup" aria-label="Mức độ can thiệp">
+              <button type="button" class="seg-btn active" data-intervention="strict" aria-pressed="true">Giữ tối đa</button>
+              <button type="button" class="seg-btn" data-intervention="balanced" aria-pressed="false">Cân bằng</button>
+              <button type="button" class="seg-btn" data-intervention="creative" aria-pressed="false">Sáng tạo</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Interior settings -->
+        <section id="section-interior" class="group">
+          <div class="field-grid">
+            <div class="field">
+              <label for="opt-interior-style">Phong cách nội thất</label>
+              <select id="opt-interior-style">
+                <option value="auto">Tự động</option>
+                <option value="modern">Hiện đại (Modern)</option>
+                <option value="minimalist">Tối giản (Minimalist)</option>
+                <option value="luxury">Sang trọng (Luxury)</option>
+                <option value="neoclassical">Tân cổ điển</option>
+                <option value="scandinavian">Bắc Âu (Scandinavian)</option>
+                <option value="industrial">Công nghiệp (Industrial)</option>
+                <option value="japandi">Japandi</option>
+                <option value="contemporary">Đương đại</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="opt-photo-style">Phong cách ảnh</label>
+              <select id="opt-photo-style">
+                <option value="auto">Tự động</option>
+                <option value="natural">Tự nhiên</option>
+                <option value="architectural">Nhiếp ảnh kiến trúc</option>
+                <option value="luxury">Tạp chí cao cấp</option>
+                <option value="cinematic">Điện ảnh</option>
+                <option value="bright_airy">Sáng thoáng</option>
+                <option value="warm_cozy">Ấm cúng</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="opt-lighting">Ánh sáng</label>
+              <select id="opt-lighting">
+                <option value="auto">Tự động</option>
+                <option value="natural_daylight">Ban ngày tự nhiên</option>
+                <option value="soft_daylight">Ban ngày dịu nhẹ</option>
+                <option value="warm_evening">Chiều tối ánh đèn ấm</option>
+                <option value="night_interior">Nội thất ban đêm</option>
+                <option value="studio">Ánh sáng studio</option>
+                <option value="overcast">Trời râm dịu</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="opt-lens">Ống kính</label>
+              <select id="opt-lens">
+                <option value="auto">Tự động</option>
+                <option value="24mm">24mm góc rộng</option>
+                <option value="35mm">35mm tiêu chuẩn</option>
+                <option value="50mm">50mm cận chi tiết</option>
+              </select>
+            </div>
+          </div>
+
+          <details class="collapsible">
+            <summary>Hoàn thiện bề mặt &amp; chi tiết (tùy chọn)</summary>
+            <div class="field-grid collapsible-body">
+              <div class="field">
+                <label for="add-ceiling">Trần</label>
+                <select id="add-ceiling">
+                  <option value="">Giữ nguyên</option>
+                  <option value="flat">Trần phẳng</option>
+                  <option value="recessed">Trần giật cấp</option>
+                  <option value="hidden_led">Trần khe LED hắt</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="add-floor">Sàn</label>
+                <select id="add-floor">
+                  <option value="">Giữ nguyên</option>
+                  <option value="light_wood">Gỗ sáng</option>
+                  <option value="dark_wood">Gỗ tối</option>
+                  <option value="large_tile">Gạch khổ lớn</option>
+                  <option value="natural_stone">Đá tự nhiên</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="add-walls">Tường</label>
+                <select id="add-walls">
+                  <option value="">Giữ nguyên</option>
+                  <option value="warm_neutral">Trung tính ấm</option>
+                  <option value="cool_neutral">Trung tính mát</option>
+                  <option value="wood_accent">Điểm nhấn lam gỗ</option>
+                  <option value="stone_accent">Điểm nhấn đá</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="add-curtains">Rèm cửa</label>
+                <select id="add-curtains">
+                  <option value="">Giữ nguyên</option>
+                  <option value="sheer">Rèm voan mỏng</option>
+                  <option value="double_layer">Rèm 2 lớp</option>
+                  <option value="roller_blind">Rèm cuốn</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="add-decor">Trang trí</label>
+                <select id="add-decor">
+                  <option value="">Không thêm</option>
+                  <option value="subtle">Nhẹ nhàng</option>
+                  <option value="plants">Cây xanh</option>
+                  <option value="artwork">Tranh &amp; phụ kiện</option>
+                </select>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <!-- Exterior settings -->
+        <section id="section-exterior" class="group hidden">
+          <div class="field-grid">
+            <div class="field">
+              <label for="ext-view">Góc nhìn</label>
+              <select id="ext-view">
+                <option value="current">Giữ góc máy hiện tại</option>
+                <option value="front">Mặt tiền chính diện</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ext-context">Bối cảnh</label>
+              <select id="ext-context">
+                <option value="vietnamese_townhouse">Phố dân cư Việt Nam</option>
+                <option value="suburban_villa">Khu biệt thự</option>
+                <option value="residential">Khu dân cư hiện đại</option>
+                <option value="keep_existing">Giữ bối cảnh gốc</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ext-lighting">Thời điểm</label>
+              <select id="ext-lighting">
+                <option value="warm_late_afternoon">Nắng chiều ấm</option>
+                <option value="natural_daylight">Ban ngày trong xanh</option>
+                <option value="overcast">Trời râm dịu</option>
+                <option value="twilight">Hoàng hôn chạng vạng</option>
+                <option value="night">Ban đêm lên đèn</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ext-landscaping">Cây xanh</label>
+              <select id="ext-landscaping">
+                <option value="subtle">Vừa phải</option>
+                <option value="rich">Xanh mát nhiều lớp</option>
+                <option value="none">Không thêm</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ext-activity">Đường phố</label>
+              <select id="ext-activity">
+                <option value="none">Yên tĩnh</option>
+                <option value="subtle">Ít xe / người</option>
+                <option value="lively">Sinh động tự nhiên</option>
+              </select>
+            </div>
+          </div>
+          <p class="helper-note">Luôn giữ nguyên hình khối công trình, số tầng, tỉ lệ mặt đứng, cửa đi/cửa sổ và ban công.</p>
+        </section>
+
+        <!-- Material & Lock options -->
+        <section class="group">
+          <label class="check-row">
+            <input type="checkbox" id="opt-pbr" checked>
+            <span>Tăng cường vật liệu PBR (phản xạ, độ nhám, vân thật)</span>
+          </label>
+          <details class="collapsible">
+            <summary>Khóa hình học &amp; giới hạn thay đổi</summary>
+            <div class="check-list collapsible-body">
+              <label class="check-row"><input type="checkbox" data-preserve="camera view and perspective" checked><span>Giữ góc máy và phối cảnh</span></label>
+              <label class="check-row"><input type="checkbox" data-preserve="architectural geometry and proportions" checked><span>Giữ hình khối và tỉ lệ</span></label>
+              <label class="check-row"><input type="checkbox" data-preserve="doors, windows, and openings" checked><span>Giữ nguyên cửa đi và cửa sổ</span></label>
+              <label class="check-row"><input type="checkbox" data-preserve="furniture positions" checked><span>Giữ vị trí đồ nội thất</span></label>
+              <label class="check-row"><input type="checkbox" data-restrict="do not add new furniture or large objects"><span>Không thêm đồ vật mới</span></label>
+              <label class="check-row"><input type="checkbox" data-restrict="do not remove existing objects"><span>Không xóa đồ vật hiện có</span></label>
+            </div>
+          </details>
+        </section>
+
+        <!-- Custom Prompt -->
+        <section class="group">
+          <div class="field">
+            <div class="label-row">
+              <label for="opt-prompt">Yêu cầu bổ sung (tùy chọn)</label>
+              <span id="prompt-count" class="char-count">0 / 2000</span>
+            </div>
+            <textarea id="opt-prompt" rows="3" maxlength="2000" placeholder="Ví dụ: Đổi sàn sang gỗ sồi sáng, bật đèn hắt tủ bếp ấm 3000K, không khí sáng tự nhiên…"></textarea>
+          </div>
+        </section>
+
+        <!-- Output settings -->
+        <section class="group">
+          <div class="field">
+            <label for="opt-model">Model Gemini</label>
+            <select id="opt-model"></select>
+          </div>
+          <div class="field-grid">
+            <div class="field">
+              <label for="opt-resolution">Độ phân giải</label>
+              <select id="opt-resolution">
+                <option value="1K">1K (Nhanh)</option>
+                <option value="2K">2K (Chi tiết)</option>
+                <option value="4K">4K (Cao nhất)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="opt-aspect">Tỉ lệ ảnh</label>
+              <select id="opt-aspect">
+                <option value="original">Gốc (Viewport)</option>
+                <option value="16:9">16:9</option>
+                <option value="4:3">4:3</option>
+                <option value="3:2">3:2</option>
+                <option value="1:1">1:1</option>
+                <option value="3:4">3:4</option>
+                <option value="9:16">9:16</option>
+              </select>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <footer class="inspector-footer">
+        <button type="button" id="btn-render" class="btn btn-primary btn-block">Tạo ảnh Render</button>
+      </footer>
+    </aside>
+  </main>
+
+  <!-- Settings Dialog -->
+  <dialog id="settings-dialog" class="modal" aria-labelledby="settings-modal-title">
+    <form id="settings-form" method="dialog" class="modal-card">
+      <div class="modal-head">
+        <h2 id="settings-modal-title">Cài đặt Google Gemini API</h2>
+        <button type="button" id="btn-close-settings" class="btn btn-ghost btn-small">Đóng</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="field">
+          <div class="label-row">
+            <label for="cfg-api-key">Gemini API Key</label>
+            <button type="button" id="btn-get-key" class="link-btn">Lấy key tại Google AI Studio</button>
+          </div>
+          <div class="key-input-wrap">
+            <input type="password" id="cfg-api-key" autocomplete="off" placeholder="AIza…">
+            <button type="button" id="btn-toggle-key" class="btn btn-ghost btn-small">Hiện</button>
+          </div>
+          <p id="cfg-key-status" class="helper-note">Key được lưu cục bộ trong thư mục AppData của máy, không lưu vào file .skp.</p>
+        </div>
+
+        <div class="field">
+          <label for="cfg-model">Model mặc định</label>
+          <select id="cfg-model"></select>
+        </div>
+
+        <div class="field">
+          <label for="cfg-custom-model">Model ID tùy chỉnh (để trống nếu dùng danh sách trên)</label>
+          <input type="text" id="cfg-custom-model" placeholder="Ví dụ: gemini-3.1-flash-image-preview">
+        </div>
+
+        <div class="field-grid">
+          <div class="field">
+            <label for="cfg-resolution">Độ phân giải mặc định</label>
+            <select id="cfg-resolution">
+              <option value="1K">1K</option>
+              <option value="2K">2K</option>
+              <option value="4K">4K</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="cfg-capture-edge">Cạnh tối đa khi chụp Viewport</label>
+            <select id="cfg-capture-edge">
+              <option value="1024">1024 px</option>
+              <option value="1400">1400 px (Khuyên dùng)</option>
+              <option value="2048">2048 px</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <button type="button" id="btn-cancel-settings" class="btn btn-secondary">Hủy</button>
+        <button type="submit" id="btn-save-settings" class="btn btn-primary">Lưu cài đặt</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="studio.js"></script>
+</body>
+</html>
