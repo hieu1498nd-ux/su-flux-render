@@ -2,6 +2,7 @@
 
 require 'sketchup.rb'
 require_relative 'config'
+require_relative 'preset_catalog'
 require_relative 'prompt_builder'
 require_relative 'capture_service'
 require_relative 'gemini_client'

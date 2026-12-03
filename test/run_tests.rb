@@ -7,13 +7,13 @@ require 'json'
 
 PLUGIN_ROOT = File.expand_path('../su_gemini_render', __dir__)
 require File.join(PLUGIN_ROOT, 'config')
+require File.join(PLUGIN_ROOT, 'preset_catalog')
 require File.join(PLUGIN_ROOT, 'prompt_builder')
 require File.join(PLUGIN_ROOT, 'capture_service')
 require File.join(PLUGIN_ROOT, 'gemini_client')
 require File.join(PLUGIN_ROOT, 'history_store')
 
 module SUGeminiRenderTests
-  # Minimal valid 1x1 PNG
   SAMPLE_PNG = Base64.decode64(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
   ).freeze
@@ -25,7 +25,7 @@ module SUGeminiRenderTests
   def self.run_all
     results = []
 
-    # 1. PromptBuilder interior + exterior + validation
+    # 1. PromptBuilder interior + exterior + style reference + validation
     p_int = SUGeminiRender::PromptBuilder.build(
       space: 'living_room',
       intervention: 'strict',
@@ -39,6 +39,14 @@ module SUGeminiRenderTests
     assert(p_int.include?('Japandi'), 'interior style missing')
     assert(p_int.include?('light oak wood'), 'addition missing')
     assert(p_int.include?('Keep the sofa beige'), 'custom prompt missing')
+
+    p_ref = SUGeminiRender::PromptBuilder.build(
+      space: 'living_room',
+      has_style_reference: true,
+      style_reference_hint: 'Warm afternoon light'
+    )
+    assert(p_ref.include?('Image 1') && p_ref.include?('Image 2'), 'multi-image prompt instructions missing')
+    assert(p_ref.include?('Warm afternoon light'), 'reference hint missing')
 
     p_ext = SUGeminiRender::PromptBuilder.build(
       space: 'exterior',
@@ -57,24 +65,39 @@ module SUGeminiRenderTests
     assert(too_long, 'should reject prompts > 2000 chars')
     results << 'prompt_builder: ok'
 
-    # 2. CaptureService dimension scaling
+    # 2. PresetCatalog built-in images
+    presets = SUGeminiRender::PresetCatalog.public_list
+    assert(presets.length >= 3, 'expected at least 3 presets')
+    assert(presets.all? { |p| p[:available] }, 'some built-in preset files missing on disk')
+    loaded = SUGeminiRender::PresetCatalog.load_image_data('modern_living')
+    assert(loaded[:mime_type] == 'image/jpeg' && loaded[:base64].length > 1000, 'preset image data invalid')
+    results << "preset_catalog: ok (#{presets.length} presets)"
+
+    # 3. CaptureService dimension scaling
     w, h = SUGeminiRender::CaptureService.scaled_dimensions(2800, 1400, 1400)
     assert(w == 1400 && h == 700, "unexpected scaled dims: #{w}x#{h}")
     w2, h2 = SUGeminiRender::CaptureService.scaled_dimensions(800, 600, 1400)
     assert(w2 == 800 && h2 == 600, 'should not upscale smaller viewport')
     results << 'capture_service_scale: ok'
 
-    # 3. GeminiClient payload & response parser
+    # 4. GeminiClient payload (with reference image), custom base_url, & 429 Free Tier parser
     data_url = "data:image/png;base64,#{Base64.strict_encode64(SAMPLE_PNG)}"
     payload = SUGeminiRender::GeminiClient.build_payload(
       prompt: 'Render this room',
       image_base64: data_url,
+      reference_image_base64: data_url,
+      reference_mime_type: 'image/png',
       model: 'gemini-3.1-flash-image-preview',
       aspect_ratio: '16:9',
       resolution: '2K'
     )
+    parts = payload.dig('contents', 0, 'parts')
+    assert(parts.length == 3, "expected 3 parts (source + ref + text), got #{parts.length}")
     assert(payload.dig('generationConfig', 'imageConfig', 'aspectRatio') == '16:9', 'aspectRatio missing')
     assert(payload.dig('generationConfig', 'imageConfig', 'imageSize') == '2K', 'imageSize missing')
+
+    custom_ep = SUGeminiRender::GeminiClient.endpoint_url('gemini-3.1-flash-image-preview', base_url: 'https://proxy.example.com/v1beta/models/')
+    assert(custom_ep == 'https://proxy.example.com/v1beta/models/gemini-3.1-flash-image-preview:generateContent', "unexpected custom endpoint: #{custom_ep}")
 
     bad_model = false
     begin
@@ -99,11 +122,24 @@ module SUGeminiRenderTests
     assert(parsed_ok[:ok] == true, 'expected ok parse')
     assert(parsed_ok[:width] == 1 && parsed_ok[:height] == 1, "expected 1x1 PNG, got #{parsed_ok[:width]}x#{parsed_ok[:height]}")
 
-    parsed_err = SUGeminiRender::GeminiClient.parse_response(403, JSON.generate({ 'error' => { 'message' => 'API key not valid' } }))
-    assert(parsed_err[:ok] == false && parsed_err[:error].include?('API key not valid'), 'expected 403 error message')
+    free_tier_429 = JSON.generate({
+      'error' => {
+        'message' => 'You exceeded your current quota. generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0, model: gemini-3-pro-image'
+      }
+    })
+    parsed_429 = SUGeminiRender::GeminiClient.parse_response(429, free_tier_429)
+    assert(parsed_429[:ok] == false && parsed_429[:quota_free_tier] == true, 'expected quota_free_tier flag on 429 limit:0')
+
+    models_ok = SUGeminiRender::GeminiClient.parse_models_response(200, JSON.generate({
+      'models' => [
+        { 'name' => 'models/gemini-2.5-flash' },
+        { 'name' => 'models/gemini-3.1-flash-image-preview' }
+      ]
+    }))
+    assert(models_ok[:ok] && models_ok[:image_models] == ['gemini-3.1-flash-image-preview'], 'models parser failed')
     results << 'gemini_client: ok'
 
-    # 4. HistoryStore CRUD + path traversal guard
+    # 5. HistoryStore CRUD + path traversal guard
     Dir.mktmpdir('sugr_test_') do |tmp|
       entry = SUGeminiRender::HistoryStore.save_render(
         model_path: 'C:/Projects/House.skp',
@@ -140,7 +176,7 @@ module SUGeminiRenderTests
     end
     results << 'history_store: ok'
 
-    # 5. Live SketchUp API availability check (when running inside SketchUp 2022)
+    # 6. Live SketchUp API availability check (when running inside SketchUp 2022)
     if defined?(Sketchup)
       assert(defined?(Sketchup::Http::Request), 'Sketchup::Http::Request missing')
       assert(defined?(UI::HtmlDialog), 'UI::HtmlDialog missing')

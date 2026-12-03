@@ -2,11 +2,14 @@
   'use strict';
 
   var MIN_CROP_PX = 256;
+  var MAX_REF_BYTES = 5 * 1024 * 1024;
+  var ALLOWED_REF_MIMES = ['image/png', 'image/jpeg', 'image/webp'];
 
   var state = {
     config: null,
     model: null,
     capture: null,
+    presets: [],
     history: [],
     selectedEntryId: null,
     viewMode: 'viewport', // viewport | result | compare
@@ -15,6 +18,8 @@
     renderTimer: null,
     renderStartedAt: 0,
     intervention: 'strict',
+    refTab: 'presets', // presets | upload
+    styleRef: null, // { mode: 'preset', preset_id, title, thumb } | { mode: 'upload', data_url, name, thumb }
     crop: {
       active: false,
       x: 0,
@@ -43,13 +48,15 @@
     return false;
   }
 
-  function showAlert(message, type, showKeyBtn) {
+  function showAlert(message, type, opts) {
+    opts = opts || {};
     var banner = el('alert-banner');
     banner.classList.remove('hidden', 'is-info', 'is-warn');
     if (type === 'info') banner.classList.add('is-info');
     if (type === 'warn') banner.classList.add('is-warn');
     el('alert-text').textContent = message;
-    el('btn-alert-settings').classList.toggle('hidden', !showKeyBtn);
+    el('btn-alert-settings').classList.toggle('hidden', !opts.showSettings);
+    el('btn-alert-billing').classList.toggle('hidden', !opts.showBilling);
   }
 
   function hideAlert() {
@@ -251,6 +258,131 @@
     return canvas.toDataURL('image/png');
   }
 
+  /* ---- Style & Context Reference (Presets + Upload) ---- */
+
+  function setRefTab(tab) {
+    state.refTab = tab;
+    el('ref-tab-presets').classList.toggle('active', tab === 'presets');
+    el('ref-tab-presets').setAttribute('aria-selected', String(tab === 'presets'));
+    el('ref-tab-upload').classList.toggle('active', tab === 'upload');
+    el('ref-tab-upload').setAttribute('aria-selected', String(tab === 'upload'));
+    el('ref-panel-presets').classList.toggle('hidden', tab !== 'presets');
+    el('ref-panel-upload').classList.toggle('hidden', tab !== 'upload');
+  }
+
+  function updateActiveRefBar() {
+    var hasRef = Boolean(state.styleRef);
+    el('active-ref-bar').classList.toggle('hidden', !hasRef);
+    el('btn-clear-ref').classList.toggle('hidden', !hasRef);
+    if (hasRef) {
+      el('active-ref-thumb').src = state.styleRef.thumb;
+      el('active-ref-title').textContent = state.styleRef.title;
+    }
+    renderPresetGrid();
+  }
+
+  function selectPreset(preset) {
+    if (state.styleRef && state.styleRef.mode === 'preset' && state.styleRef.preset_id === preset.id) {
+      state.styleRef = null;
+    } else {
+      state.styleRef = {
+        mode: 'preset',
+        preset_id: preset.id,
+        title: 'Mẫu: ' + preset.title,
+        thumb: preset.src
+      };
+    }
+    updateActiveRefBar();
+  }
+
+  function clearStyleRef() {
+    state.styleRef = null;
+    el('ref-file-input').value = '';
+    updateActiveRefBar();
+  }
+
+  function renderPresetGrid() {
+    var grid = el('ref-panel-presets');
+    grid.innerHTML = '';
+
+    var available = state.presets.filter(function (p) { return p.available !== false; });
+    if (available.length === 0) {
+      var note = document.createElement('p');
+      note.className = 'helper-note';
+      note.textContent = 'Chưa có ảnh mẫu sẵn. Bạn có thể chuyển sang mục "Tải ảnh lên".';
+      grid.appendChild(note);
+      return;
+    }
+
+    available.forEach(function (preset) {
+      var active = Boolean(
+        state.styleRef && state.styleRef.mode === 'preset' && state.styleRef.preset_id === preset.id
+      );
+      var card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'preset-card' + (active ? ' active' : '');
+      card.setAttribute('aria-pressed', String(active));
+      card.title = 'Chọn ảnh mẫu: ' + preset.title;
+
+      var img = document.createElement('img');
+      img.src = preset.src;
+      img.alt = preset.title;
+      card.appendChild(img);
+
+      var info = document.createElement('div');
+      info.className = 'preset-card-info';
+      var title = document.createElement('span');
+      title.className = 'preset-card-title';
+      title.textContent = preset.title;
+      var cat = document.createElement('span');
+      cat.className = 'preset-card-cat';
+      cat.textContent = preset.category_label || '';
+      info.appendChild(title);
+      info.appendChild(cat);
+      card.appendChild(info);
+
+      card.addEventListener('click', function () {
+        selectPreset(preset);
+      });
+
+      grid.appendChild(card);
+    });
+  }
+
+  function handleUploadedRefFile(file) {
+    if (!file) return;
+    if (ALLOWED_REF_MIMES.indexOf(file.type) === -1) {
+      showAlert('Chỉ hỗ trợ ảnh tham chiếu định dạng PNG, JPG hoặc WebP.', 'warn');
+      return;
+    }
+    if (file.size > MAX_REF_BYTES) {
+      showAlert('Ảnh tham chiếu vượt quá giới hạn 5 MB. Hãy chọn ảnh nhỏ hơn.', 'warn');
+      return;
+    }
+
+    var reader = new FileReader();
+    reader.onload = function () {
+      var dataUrl = String(reader.result || '');
+      if (!dataUrl.startsWith('data:image/')) {
+        showAlert('Không đọc được dữ liệu ảnh tham chiếu.', 'error');
+        return;
+      }
+      state.styleRef = {
+        mode: 'upload',
+        data_url: dataUrl,
+        name: file.name,
+        title: 'Ảnh tải lên: ' + file.name,
+        thumb: dataUrl
+      };
+      updateActiveRefBar();
+      showAlert('Đã chọn ảnh tham chiếu: ' + file.name, 'info');
+    };
+    reader.onerror = function () {
+      showAlert('Không đọc được file ảnh tham chiếu. Thử chọn ảnh khác.', 'error');
+    };
+    reader.readAsDataURL(file);
+  }
+
   /* ---- Form State & Settings ---- */
 
   function collectRenderSettings() {
@@ -328,6 +460,19 @@
       cb.checked = restrictSet.indexOf(cb.getAttribute('data-restrict')) !== -1;
     });
 
+    if (s.style_reference_preset_id) {
+      var found = state.presets.find(function (p) { return p.id === s.style_reference_preset_id; });
+      if (found) {
+        state.styleRef = {
+          mode: 'preset',
+          preset_id: found.id,
+          title: 'Mẫu: ' + found.title,
+          thumb: found.src
+        };
+        updateActiveRefBar();
+      }
+    }
+
     el('opt-prompt').value = s.custom_prompt || '';
     updatePromptCount();
   }
@@ -351,6 +496,7 @@
     el('ext-activity').value = 'none';
     document.querySelectorAll('[data-preserve]').forEach(function (cb) { cb.checked = true; });
     document.querySelectorAll('[data-restrict]').forEach(function (cb) { cb.checked = false; });
+    clearStyleRef();
     el('opt-prompt').value = '';
     el('opt-aspect').value = 'original';
     updatePromptCount();
@@ -359,7 +505,7 @@
 
   function setIntervention(value) {
     state.intervention = value;
-    document.querySelectorAll('.seg-btn').forEach(function (btn) {
+    document.querySelectorAll('.seg-btn[data-intervention]').forEach(function (btn) {
       var active = btn.getAttribute('data-intervention') === value;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', String(active));
@@ -402,6 +548,7 @@
 
     el('cfg-model').value = cfg.model || (models[0] && models[0].id) || '';
     el('cfg-custom-model').value = cfg.custom_model || '';
+    el('cfg-base-url').value = cfg.api_base_url || '';
     el('cfg-resolution').value = cfg.resolution || '1K';
     el('cfg-capture-edge').value = String(cfg.capture_max_edge || 1400);
 
@@ -482,7 +629,7 @@
   function startRender() {
     hideAlert();
     if (!state.config || !state.config.has_api_key) {
-      showAlert('Chưa cấu hình Google Gemini API Key. Hãy nhập API Key trước khi render.', 'warn', true);
+      showAlert('Chưa cấu hình Google Gemini API Key. Hãy nhập API Key trước khi render.', 'warn', { showSettings: true });
       openSettingsModal();
       return;
     }
@@ -495,11 +642,21 @@
       return;
     }
 
+    var styleRefPayload = null;
+    if (state.styleRef) {
+      if (state.styleRef.mode === 'preset') {
+        styleRefPayload = { mode: 'preset', preset_id: state.styleRef.preset_id };
+      } else if (state.styleRef.mode === 'upload') {
+        styleRefPayload = { mode: 'upload', data_url: state.styleRef.data_url, name: state.styleRef.name };
+      }
+    }
+
     var payload = {
       image_data_url: sourceDataUrl,
       model: el('opt-model').value,
       resolution: el('opt-resolution').value,
       aspect_ratio: el('opt-aspect').value,
+      style_reference: styleRefPayload,
       settings: collectRenderSettings()
     };
 
@@ -512,6 +669,7 @@
     el('cfg-api-key').value = '';
     el('cfg-api-key').type = 'password';
     el('btn-toggle-key').textContent = 'Hiện';
+    el('cfg-test-result').classList.add('hidden');
     el('settings-dialog').showModal();
   }
 
@@ -525,6 +683,9 @@
     dispatch: function (event, payload) {
       if (event === 'init') {
         if (payload.config) populateConfigUI(payload.config);
+        state.presets = Array.isArray(payload.presets) ? payload.presets : [];
+        renderPresetGrid();
+
         if (payload.model) {
           state.model = payload.model;
           var savedTag = payload.model.saved ? '' : ' (chưa lưu)';
@@ -537,7 +698,7 @@
         renderHistoryList();
         setViewMode('viewport');
         if (payload.config && !payload.config.has_api_key) {
-          showAlert('Nhập Google Gemini API Key trong Cài đặt để bắt đầu render.', 'warn', true);
+          showAlert('Nhập Google Gemini API Key trong Cài đặt để bắt đầu render.', 'warn', { showSettings: true });
         }
       } else if (event === 'viewport_captured') {
         if (!payload.ok) {
@@ -562,6 +723,20 @@
         populateConfigUI(payload.config);
         closeSettingsModal();
         showAlert('Đã lưu cài đặt Gemini API.', 'info');
+      } else if (event === 'connection_checked') {
+        el('btn-test-api').disabled = false;
+        var out = el('cfg-test-result');
+        out.classList.remove('hidden', 'test-ok', 'test-err');
+        if (payload.ok) {
+          out.classList.add('test-ok');
+          var imgs = Array.isArray(payload.image_models) ? payload.image_models : [];
+          out.textContent = imgs.length > 0
+            ? 'Kết nối thành công. Model tạo ảnh khả dụng: ' + imgs.slice(0, 4).join(', ') + '. (Lưu ý: model ảnh cần bật Billing trên AI Studio.)'
+            : 'Kết nối thành công (' + payload.total_models + ' model), chưa thấy model tạo ảnh trong danh sách.';
+        } else {
+          out.classList.add('test-err');
+          out.textContent = payload.error || 'Kiểm tra kết nối thất bại.';
+        }
       } else if (event === 'render_started') {
         setRendering(true, payload);
       } else if (event === 'render_finished') {
@@ -570,7 +745,10 @@
           if (payload.cancelled) {
             showAlert('Đã hủy tiến trình render.', 'warn');
           } else {
-            showAlert(payload.error || 'Render thất bại.', 'error', payload.need_api_key === true);
+            showAlert(payload.error || 'Render thất bại.', 'error', {
+              showSettings: payload.need_api_key === true || payload.quota_free_tier === true,
+              showBilling: payload.quota_free_tier === true
+            });
           }
           return;
         }
@@ -629,12 +807,37 @@
     });
     el('opt-prompt').addEventListener('input', updatePromptCount);
 
-    document.querySelectorAll('.seg-btn').forEach(function (btn) {
+    document.querySelectorAll('.seg-btn[data-intervention]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         setIntervention(btn.getAttribute('data-intervention'));
       });
     });
 
+    // Style reference controls
+    el('ref-tab-presets').addEventListener('click', function () { setRefTab('presets'); });
+    el('ref-tab-upload').addEventListener('click', function () { setRefTab('upload'); });
+    el('btn-clear-ref').addEventListener('click', clearStyleRef);
+    el('ref-file-input').addEventListener('change', function () {
+      if (this.files && this.files[0]) handleUploadedRefFile(this.files[0]);
+    });
+
+    var dropzone = el('ref-dropzone');
+    dropzone.addEventListener('dragover', function (e) {
+      e.preventDefault();
+      dropzone.classList.add('is-dragover');
+    });
+    dropzone.addEventListener('dragleave', function () {
+      dropzone.classList.remove('is-dragover');
+    });
+    dropzone.addEventListener('drop', function (e) {
+      e.preventDefault();
+      dropzone.classList.remove('is-dragover');
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+        handleUploadedRefFile(e.dataTransfer.files[0]);
+      }
+    });
+
+    // Compare controls
     el('compare-range').addEventListener('input', function () {
       setCompareSplit(this.value);
     });
@@ -667,8 +870,12 @@
       }
     });
 
+    // Settings & alerts
     el('btn-settings').addEventListener('click', openSettingsModal);
     el('btn-alert-settings').addEventListener('click', openSettingsModal);
+    el('btn-alert-billing').addEventListener('click', function () {
+      callRuby('open_external', 'https://aistudio.google.com/apikey');
+    });
     el('btn-close-settings').addEventListener('click', closeSettingsModal);
     el('btn-cancel-settings').addEventListener('click', closeSettingsModal);
     el('btn-alert-close').addEventListener('click', hideAlert);
@@ -684,12 +891,24 @@
       callRuby('open_external', 'https://aistudio.google.com/apikey');
     });
 
+    el('btn-test-api').addEventListener('click', function () {
+      el('btn-test-api').disabled = true;
+      var out = el('cfg-test-result');
+      out.classList.remove('hidden', 'test-ok', 'test-err');
+      out.textContent = 'Đang kiểm tra kết nối API…';
+      callRuby('test_connection', JSON.stringify({
+        api_key: el('cfg-api-key').value.trim(),
+        api_base_url: el('cfg-base-url').value.trim()
+      }));
+    });
+
     el('settings-form').addEventListener('submit', function (e) {
       e.preventDefault();
       var newKey = el('cfg-api-key').value.trim();
       var payload = {
         api_key: newKey,
         keep_existing_key: newKey === '' && Boolean(state.config && state.config.has_api_key),
+        api_base_url: el('cfg-base-url').value.trim(),
         model: el('cfg-model').value,
         custom_model: el('cfg-custom-model').value.trim(),
         resolution: el('cfg-resolution').value,
@@ -708,7 +927,6 @@
   bindEvents();
   setCompareSplit(50);
 
-  // Connect once SketchUp bridge injects window.sketchup
   var retries = 0;
   function bootstrap() {
     if (window.sketchup && typeof window.sketchup.app_ready === 'function') {

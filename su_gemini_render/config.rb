@@ -8,6 +8,7 @@ module SUGeminiRender
     APP_DIR_NAME = 'SUGeminiRender'.freeze
     DEFAULT_MODEL = 'gemini-3.1-flash-image-preview'.freeze
     DEFAULT_RESOLUTION = '1K'.freeze
+    DEFAULT_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models'.freeze
     AVAILABLE_MODELS = [
       { id: 'gemini-3.1-flash-image-preview', label: 'Gemini 3.1 Flash Image (Nhanh - Mặc định)' },
       { id: 'gemini-3-pro-image-preview', label: 'Gemini 3 Pro Image (Chất lượng cao)' },
@@ -44,6 +45,7 @@ module SUGeminiRender
     def load
       defaults = {
         'api_key' => '',
+        'api_base_url' => '',
         'model' => DEFAULT_MODEL,
         'custom_model' => '',
         'resolution' => DEFAULT_RESOLUTION,
@@ -59,7 +61,7 @@ module SUGeminiRender
 
     def save(updates)
       current = load
-      allowed_keys = %w[api_key model custom_model resolution capture_max_edge]
+      allowed_keys = %w[api_key api_base_url model custom_model resolution capture_max_edge]
       updates.each do |k, v|
         key = k.to_s
         next unless allowed_keys.include?(key)
@@ -80,13 +82,18 @@ module SUGeminiRender
       m.empty? ? DEFAULT_MODEL : m
     end
 
-    # Never send raw API key unnecessarily to UI logs; return masked status + key for settings input
+    def effective_api_base(cfg = load)
+      custom = cfg['api_base_url'].to_s.strip.sub(%r{/+\z}, '')
+      custom.empty? ? DEFAULT_API_BASE : custom
+    end
+
     def public_state
       cfg = load
       key = cfg['api_key'].to_s
       {
         has_api_key: !key.empty?,
         api_key_masked: key.empty? ? '' : "#{key[0, 4]}••••#{key[-4, 4]}",
+        api_base_url: cfg['api_base_url'].to_s,
         model: cfg['model'],
         custom_model: cfg['custom_model'],
         effective_model: effective_model(cfg),

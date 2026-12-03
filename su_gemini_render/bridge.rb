@@ -20,6 +20,7 @@ module SUGeminiRender
       @dialog.add_action_callback('app_ready') { |_ctx| handle_app_ready }
       @dialog.add_action_callback('capture_viewport') { |_ctx| handle_capture }
       @dialog.add_action_callback('save_settings') { |_ctx, raw| handle_save_settings(raw) }
+      @dialog.add_action_callback('test_connection') { |_ctx, raw| handle_test_connection(raw) }
       @dialog.add_action_callback('start_render') { |_ctx, raw| handle_start_render(raw) }
       @dialog.add_action_callback('cancel_render') { |_ctx| handle_cancel_render }
       @dialog.add_action_callback('load_history') { |_ctx| handle_load_history }
@@ -55,6 +56,7 @@ module SUGeminiRender
         version: EXTENSION_VERSION,
         config: Config.public_state,
         model: info,
+        presets: PresetCatalog.public_list,
         history: HistoryStore.list(info[:path])
       })
       handle_capture
@@ -70,14 +72,31 @@ module SUGeminiRender
 
     def handle_save_settings(raw)
       data = JSON.parse(raw.to_s)
-      # Preserve existing API key if UI submitted blank sentinel when key already exists
       if data['api_key'].to_s.strip.empty? && data['keep_existing_key']
         data.delete('api_key')
       end
+      base_url = data['api_base_url'].to_s.strip
+      GeminiClient.normalize_base_url(base_url) unless base_url.empty?
+
       Config.save(data)
       dispatch('settings_saved', { ok: true, config: Config.public_state })
     rescue StandardError => e
       dispatch('settings_saved', { ok: false, error: e.message })
+    end
+
+    def handle_test_connection(raw)
+      data = JSON.parse(raw.to_s)
+      cfg = Config.load
+      key = data['api_key'].to_s.strip
+      key = cfg['api_key'].to_s.strip if key.empty?
+      base_url = data['api_base_url'].to_s.strip
+      base_url = Config.effective_api_base(cfg) if base_url.empty?
+
+      @client.check_connection_async(api_key: key, base_url: base_url) do |res|
+        dispatch('connection_checked', res)
+      end
+    rescue StandardError => e
+      dispatch('connection_checked', { ok: false, error: e.message })
     end
 
     def handle_start_render(raw)
@@ -94,13 +113,38 @@ module SUGeminiRender
       end
 
       image_data_url = payload['image_data_url'].to_s
-      settings = payload['settings'].is_a?(Hash) ? payload['settings'] : {}
+      settings = payload['settings'].is_a?(Hash) ? payload['settings'].dup : {}
       model_name = payload['model'].to_s.strip
       model_name = Config.effective_model(cfg) if model_name.empty?
       resolution = payload['resolution'].to_s.strip
       resolution = cfg['resolution'] || Config::DEFAULT_RESOLUTION if resolution.empty?
       aspect_ratio = payload['aspect_ratio'].to_s.strip
       aspect_ratio = 'original' if aspect_ratio.empty?
+      base_url = Config.effective_api_base(cfg)
+
+      ref_b64 = nil
+      ref_mime = nil
+      ref_payload = payload['style_reference']
+      if ref_payload.is_a?(Hash)
+        ref_mode = ref_payload['mode'].to_s
+        if ref_mode == 'preset' && !ref_payload['preset_id'].to_s.empty?
+          loaded = PresetCatalog.load_image_data(ref_payload['preset_id'])
+          ref_b64 = loaded[:base64]
+          ref_mime = loaded[:mime_type]
+          settings['has_style_reference'] = true
+          settings['style_reference_hint'] = loaded[:preset][:hint]
+          settings['style_reference_preset_id'] = loaded[:preset][:id]
+        elsif ref_mode == 'upload' && !ref_payload['data_url'].to_s.empty?
+          r_mime, r_b64, _r_bytes = GeminiClient.extract_base64_bytes(
+            ref_payload['data_url'],
+            max_bytes: GeminiClient::MAX_REFERENCE_BYTES
+          )
+          ref_b64 = r_b64
+          ref_mime = r_mime
+          settings['has_style_reference'] = true
+          settings['style_reference_name'] = ref_payload['name'].to_s[0, 80]
+        end
+      end
 
       compiled_prompt = PromptBuilder.build(settings)
       mime, clean_b64, source_bytes = GeminiClient.extract_base64_bytes(image_data_url)
@@ -120,7 +164,10 @@ module SUGeminiRender
         image_base64: clean_b64,
         mime_type: mime,
         aspect_ratio: aspect_ratio,
-        resolution: resolution
+        resolution: resolution,
+        reference_image_base64: ref_b64,
+        reference_mime_type: ref_mime,
+        base_url: base_url
       ) do |res|
         if res[:ok]
           entry = HistoryStore.save_render(
@@ -147,6 +194,7 @@ module SUGeminiRender
           dispatch('render_finished', {
             ok: false,
             cancelled: res[:cancelled] == true,
+            quota_free_tier: res[:quota_free_tier] == true,
             error: res[:error] || 'Render thất bại.'
           })
         end

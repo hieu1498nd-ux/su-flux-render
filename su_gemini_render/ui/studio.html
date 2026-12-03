@@ -62,7 +62,8 @@
       <div id="alert-banner" class="alert-banner hidden" role="status" aria-live="polite">
         <span id="alert-text"></span>
         <div class="alert-actions">
-          <button type="button" id="btn-alert-settings" class="btn btn-small hidden">Nhập API Key</button>
+          <button type="button" id="btn-alert-billing" class="btn btn-small hidden">Mở AI Studio Billing</button>
+          <button type="button" id="btn-alert-settings" class="btn btn-small hidden">Cài đặt API</button>
           <button type="button" id="btn-alert-close" class="btn btn-ghost btn-small" aria-label="Đóng thông báo">Đóng</button>
         </div>
       </div>
@@ -342,6 +343,42 @@
           </details>
         </section>
 
+        <!-- Style & Context Reference -->
+        <section class="group" aria-label="Bối cảnh và ảnh tham chiếu mẫu">
+          <div class="label-row">
+            <span class="field-label">Bối cảnh / Ảnh tham chiếu mẫu</span>
+            <button type="button" id="btn-clear-ref" class="link-btn hidden">Bỏ tham chiếu</button>
+          </div>
+
+          <div id="active-ref-bar" class="active-ref-bar hidden">
+            <img id="active-ref-thumb" alt="Ảnh tham chiếu đang chọn">
+            <div class="active-ref-copy">
+              <strong id="active-ref-title"></strong>
+              <span>Chỉ lấy ánh sáng, tông màu &amp; bối cảnh; giữ nguyên hình khối SketchUp.</span>
+            </div>
+          </div>
+
+          <div class="segmented segmented-2" role="tablist" aria-label="Nguồn ảnh tham chiếu">
+            <button type="button" role="tab" id="ref-tab-presets" class="seg-btn active" aria-selected="true">Thư viện mẫu</button>
+            <button type="button" role="tab" id="ref-tab-upload" class="seg-btn" aria-selected="false">Tải ảnh lên</button>
+          </div>
+
+          <div id="ref-panel-presets" class="preset-grid" aria-label="Thư viện ảnh bối cảnh mẫu"></div>
+
+          <div id="ref-panel-upload" class="upload-panel hidden">
+            <input type="file" id="ref-file-input" class="sr-only" accept="image/png,image/jpeg,image/webp">
+            <label for="ref-file-input" id="ref-dropzone" class="upload-dropzone">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="17 8 12 3 7 8"/>
+                <line x1="12" y1="3" x2="12" y2="15"/>
+              </svg>
+              <span class="upload-title">Chọn ảnh tham chiếu từ máy</span>
+              <span class="upload-sub">PNG, JPG hoặc WebP · tối đa 5 MB</span>
+            </label>
+          </div>
+        </section>
+
         <!-- Custom Prompt -->
         <section class="group">
           <div class="field">
@@ -421,6 +458,11 @@
           <input type="text" id="cfg-custom-model" placeholder="Ví dụ: gemini-3.1-flash-image-preview">
         </div>
 
+        <div class="field">
+          <label for="cfg-base-url">API Base URL tùy chỉnh (tùy chọn cho proxy tương thích Gemini)</label>
+          <input type="text" id="cfg-base-url" placeholder="Mặc định: https://generativelanguage.googleapis.com/v1beta/models">
+        </div>
+
         <div class="field-grid">
           <div class="field">
             <label for="cfg-resolution">Độ phân giải mặc định</label>
@@ -439,11 +481,16 @@
             </select>
           </div>
         </div>
+
+        <p id="cfg-test-result" class="helper-note hidden" role="status" aria-live="polite"></p>
       </div>
 
       <div class="modal-foot">
-        <button type="button" id="btn-cancel-settings" class="btn btn-secondary">Hủy</button>
-        <button type="submit" id="btn-save-settings" class="btn btn-primary">Lưu cài đặt</button>
+        <button type="button" id="btn-test-api" class="btn btn-ghost">Kiểm tra API</button>
+        <div class="modal-foot-right">
+          <button type="button" id="btn-cancel-settings" class="btn btn-secondary">Hủy</button>
+          <button type="submit" id="btn-save-settings" class="btn btn-primary">Lưu cài đặt</button>
+        </div>
       </div>
     </form>
   </dialog>
