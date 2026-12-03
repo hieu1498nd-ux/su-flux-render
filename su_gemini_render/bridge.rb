@@ -6,12 +6,14 @@ module SUGeminiRender
   class Bridge
     def initialize(dialog)
       @dialog = dialog
-      @client = GeminiClient.new
+      @gemini = GeminiClient.new
+      @cloudflare = CloudflareClient.new
       register_callbacks
     end
 
     def cleanup
-      @client.cancel
+      @gemini.cancel
+      @cloudflare.cancel
     end
 
     private
@@ -75,8 +77,15 @@ module SUGeminiRender
       if data['api_key'].to_s.strip.empty? && data['keep_existing_key']
         data.delete('api_key')
       end
+      if data['cf_api_token'].to_s.strip.empty? && data['keep_existing_cf_token']
+        data.delete('cf_api_token')
+      end
+
       base_url = data['api_base_url'].to_s.strip
       GeminiClient.normalize_base_url(base_url) unless base_url.empty?
+
+      cf_acct = data['cf_account_id'].to_s.strip
+      CloudflareClient.validate_account_id!(cf_acct) unless cf_acct.empty?
 
       Config.save(data)
       dispatch('settings_saved', { ok: true, config: Config.public_state })
@@ -87,13 +96,25 @@ module SUGeminiRender
     def handle_test_connection(raw)
       data = JSON.parse(raw.to_s)
       cfg = Config.load
-      key = data['api_key'].to_s.strip
-      key = cfg['api_key'].to_s.strip if key.empty?
-      base_url = data['api_base_url'].to_s.strip
-      base_url = Config.effective_api_base(cfg) if base_url.empty?
+      provider = data['provider'].to_s.strip
+      provider = Config.effective_provider(cfg) if provider.empty?
 
-      @client.check_connection_async(api_key: key, base_url: base_url) do |res|
-        dispatch('connection_checked', res)
+      if provider == 'cloudflare'
+        acct = data['cf_account_id'].to_s.strip
+        acct = cfg['cf_account_id'].to_s.strip if acct.empty?
+        token = data['cf_api_token'].to_s.strip
+        token = cfg['cf_api_token'].to_s.strip if token.empty?
+        @cloudflare.check_connection_async(account_id: acct, api_token: token) do |res|
+          dispatch('connection_checked', res.merge(provider: 'cloudflare'))
+        end
+      else
+        key = data['api_key'].to_s.strip
+        key = cfg['api_key'].to_s.strip if key.empty?
+        base_url = data['api_base_url'].to_s.strip
+        base_url = Config.effective_api_base(cfg) if base_url.empty?
+        @gemini.check_connection_async(api_key: key, base_url: base_url) do |res|
+          dispatch('connection_checked', res.merge(provider: 'gemini'))
+        end
       end
     rescue StandardError => e
       dispatch('connection_checked', { ok: false, error: e.message })
@@ -102,28 +123,19 @@ module SUGeminiRender
     def handle_start_render(raw)
       payload = JSON.parse(raw.to_s)
       cfg = Config.load
-      api_key = cfg['api_key'].to_s.strip
-      if api_key.empty?
-        dispatch('render_finished', {
-          ok: false,
-          need_api_key: true,
-          error: 'Chưa có Google Gemini API Key. Mở Cài đặt để nhập key trước khi render.'
-        })
-        return
-      end
+      provider = payload['provider'].to_s.strip
+      provider = Config.effective_provider(cfg) unless %w[cloudflare gemini].include?(provider)
 
-      image_data_url = payload['image_data_url'].to_s
       settings = payload['settings'].is_a?(Hash) ? payload['settings'].dup : {}
-      model_name = payload['model'].to_s.strip
-      model_name = Config.effective_model(cfg) if model_name.empty?
-      resolution = payload['resolution'].to_s.strip
-      resolution = cfg['resolution'] || Config::DEFAULT_RESOLUTION if resolution.empty?
       aspect_ratio = payload['aspect_ratio'].to_s.strip
       aspect_ratio = 'original' if aspect_ratio.empty?
-      base_url = Config.effective_api_base(cfg)
+
+      image_data_url = payload['image_data_url'].to_s
+      mime, clean_b64, source_bytes = GeminiClient.extract_base64_bytes(image_data_url)
 
       ref_b64 = nil
       ref_mime = nil
+      ref_bytes = nil
       ref_payload = payload['style_reference']
       if ref_payload.is_a?(Hash)
         ref_mode = ref_payload['mode'].to_s
@@ -131,33 +143,158 @@ module SUGeminiRender
           loaded = PresetCatalog.load_image_data(ref_payload['preset_id'])
           ref_b64 = loaded[:base64]
           ref_mime = loaded[:mime_type]
+          ref_bytes = Base64.decode64(ref_b64).b
           settings['has_style_reference'] = true
           settings['style_reference_hint'] = loaded[:preset][:hint]
           settings['style_reference_preset_id'] = loaded[:preset][:id]
         elsif ref_mode == 'upload' && !ref_payload['data_url'].to_s.empty?
-          r_mime, r_b64, _r_bytes = GeminiClient.extract_base64_bytes(
+          r_mime, r_b64, r_bytes = GeminiClient.extract_base64_bytes(
             ref_payload['data_url'],
             max_bytes: GeminiClient::MAX_REFERENCE_BYTES
           )
           ref_b64 = r_b64
           ref_mime = r_mime
+          ref_bytes = r_bytes
           settings['has_style_reference'] = true
           settings['style_reference_name'] = ref_payload['name'].to_s[0, 80]
         end
       end
 
-      compiled_prompt = PromptBuilder.build(settings)
-      mime, clean_b64, source_bytes = GeminiClient.extract_base64_bytes(image_data_url)
       model_path = current_model_info[:path]
 
+      if provider == 'cloudflare'
+        start_cloudflare_render(
+          cfg: cfg,
+          payload: payload,
+          settings: settings,
+          aspect_ratio: aspect_ratio,
+          source_bytes: source_bytes,
+          ref_bytes: ref_bytes,
+          ref_mime: ref_mime,
+          model_path: model_path
+        )
+      else
+        start_gemini_render(
+          cfg: cfg,
+          payload: payload,
+          settings: settings,
+          aspect_ratio: aspect_ratio,
+          mime: mime,
+          clean_b64: clean_b64,
+          source_bytes: source_bytes,
+          ref_b64: ref_b64,
+          ref_mime: ref_mime,
+          model_path: model_path
+        )
+      end
+    rescue StandardError => e
+      dispatch('render_finished', { ok: false, error: e.message })
+    end
+
+    def start_cloudflare_render(cfg:, payload:, settings:, aspect_ratio:, source_bytes:,
+                                ref_bytes:, ref_mime:, model_path:)
+      acct = cfg['cf_account_id'].to_s.strip
+      token = cfg['cf_api_token'].to_s.strip
+      if acct.empty? || token.empty?
+        dispatch('render_finished', {
+          ok: false,
+          need_api_key: true,
+          error: 'Chưa cấu hình Cloudflare Account ID / API Token. Mở Cài đặt API để nhập (miễn phí, không cần thẻ).'
+        })
+        return
+      end
+
+      model_name = payload['model'].to_s.strip
+      model_name = Config.effective_cf_model(cfg) if model_name.empty?
+      resolution = payload['resolution'].to_s.strip
+      resolution = cfg['cf_resolution'] || Config::DEFAULT_CF_RESOLUTION if resolution.empty?
+
+      # Use the <=512px scaled input if provided by JS canvas; fallback to source_bytes
+      cf_input_url = payload['cf_input_data_url'].to_s
+      if !cf_input_url.empty?
+        cf_mime, _b64, cf_bytes = GeminiClient.extract_base64_bytes(cf_input_url, max_bytes: CloudflareClient::MAX_INPUT_BYTES)
+      else
+        cf_mime = 'image/png'
+        cf_bytes = source_bytes
+      end
+
+      cf_ref_url = payload['cf_ref_data_url'].to_s
+      if !cf_ref_url.empty?
+        cf_ref_mime, _rb64, cf_ref_bytes = GeminiClient.extract_base64_bytes(cf_ref_url, max_bytes: CloudflareClient::MAX_INPUT_BYTES)
+      else
+        cf_ref_mime = ref_mime
+        cf_ref_bytes = ref_bytes
+      end
+
+      src_w = payload['source_width'].to_i
+      src_h = payload['source_height'].to_i
+      out_w, out_h = CloudflareClient.resolve_dimensions(aspect_ratio, resolution, source_width: src_w, source_height: src_h)
+
+      settings['image_numbering'] = 'zero_based'
+      compiled_prompt = PromptBuilder.build(settings)
+
       dispatch('render_started', {
+        provider: 'cloudflare',
+        model: model_name,
+        resolution: "#{out_w}x#{out_h}",
+        aspect_ratio: aspect_ratio,
+        prompt: compiled_prompt
+      })
+
+      @cloudflare.render_async(
+        account_id: acct,
+        api_token: token,
+        model: model_name,
+        prompt: compiled_prompt,
+        image_bytes: cf_bytes,
+        image_mime: cf_mime,
+        reference_bytes: cf_ref_bytes,
+        reference_mime: cf_ref_mime,
+        width: out_w,
+        height: out_h
+      ) do |res|
+        handle_render_callback(
+          res: res,
+          model_path: model_path,
+          source_bytes: source_bytes,
+          model_name: model_name.sub(%r{\A@cf/black-forest-labs/}, ''),
+          resolution: "#{out_w}×#{out_h}",
+          aspect_ratio: aspect_ratio,
+          compiled_prompt: compiled_prompt,
+          settings: settings
+        )
+      end
+    end
+
+    def start_gemini_render(cfg:, payload:, settings:, aspect_ratio:, mime:, clean_b64:,
+                            source_bytes:, ref_b64:, ref_mime:, model_path:)
+      api_key = cfg['api_key'].to_s.strip
+      if api_key.empty?
+        dispatch('render_finished', {
+          ok: false,
+          need_api_key: true,
+          error: 'Chưa có Google Gemini API Key. Mở Cài đặt để nhập key hoặc chuyển sang Cloudflare Workers AI miễn phí.'
+        })
+        return
+      end
+
+      model_name = payload['model'].to_s.strip
+      model_name = Config.effective_model(cfg) if model_name.empty?
+      resolution = payload['resolution'].to_s.strip
+      resolution = cfg['resolution'] || Config::DEFAULT_RESOLUTION if resolution.empty?
+      base_url = Config.effective_api_base(cfg)
+
+      compiled_prompt = PromptBuilder.build(settings)
+
+      dispatch('render_started', {
+        provider: 'gemini',
         model: model_name,
         resolution: resolution,
         aspect_ratio: aspect_ratio,
         prompt: compiled_prompt
       })
 
-      @client.render_async(
+      @gemini.render_async(
         api_key: api_key,
         model: model_name,
         prompt: compiled_prompt,
@@ -169,42 +306,55 @@ module SUGeminiRender
         reference_mime_type: ref_mime,
         base_url: base_url
       ) do |res|
-        if res[:ok]
-          entry = HistoryStore.save_render(
-            model_path: model_path,
-            source_bytes: source_bytes,
-            result_bytes: res[:image_bytes],
-            result_mime: res[:mime_type],
-            model_name: model_name,
-            resolution: resolution,
-            aspect_ratio: aspect_ratio,
-            duration_sec: res[:duration_sec],
-            prompt: compiled_prompt,
-            settings: settings,
-            width: res[:width],
-            height: res[:height],
-            note: res[:note]
-          )
-          dispatch('render_finished', {
-            ok: true,
-            entry: entry,
-            history: HistoryStore.list(model_path)
-          })
-        else
-          dispatch('render_finished', {
-            ok: false,
-            cancelled: res[:cancelled] == true,
-            quota_free_tier: res[:quota_free_tier] == true,
-            error: res[:error] || 'Render thất bại.'
-          })
-        end
+        handle_render_callback(
+          res: res,
+          model_path: model_path,
+          source_bytes: source_bytes,
+          model_name: model_name,
+          resolution: resolution,
+          aspect_ratio: aspect_ratio,
+          compiled_prompt: compiled_prompt,
+          settings: settings
+        )
       end
-    rescue StandardError => e
-      dispatch('render_finished', { ok: false, error: e.message })
+    end
+
+    def handle_render_callback(res:, model_path:, source_bytes:, model_name:, resolution:,
+                               aspect_ratio:, compiled_prompt:, settings:)
+      if res[:ok]
+        entry = HistoryStore.save_render(
+          model_path: model_path,
+          source_bytes: source_bytes,
+          result_bytes: res[:image_bytes],
+          result_mime: res[:mime_type],
+          model_name: model_name,
+          resolution: resolution,
+          aspect_ratio: aspect_ratio,
+          duration_sec: res[:duration_sec],
+          prompt: compiled_prompt,
+          settings: settings,
+          width: res[:width],
+          height: res[:height],
+          note: res[:note]
+        )
+        dispatch('render_finished', {
+          ok: true,
+          entry: entry,
+          history: HistoryStore.list(model_path)
+        })
+      else
+        dispatch('render_finished', {
+          ok: false,
+          cancelled: res[:cancelled] == true,
+          quota_free_tier: res[:quota_free_tier] == true,
+          error: res[:error] || 'Render thất bại.'
+        })
+      end
     end
 
     def handle_cancel_render
-      @client.cancel
+      @gemini.cancel
+      @cloudflare.cancel
       dispatch('render_finished', { ok: false, cancelled: true, error: 'Đã hủy tiến trình render.' })
     end
 

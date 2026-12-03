@@ -6,7 +6,7 @@ require 'extensions.rb'
 module SUGeminiRender
   EXTENSION_ID = 'su_gemini_render'.freeze unless const_defined?(:EXTENSION_ID)
   EXTENSION_NAME = 'SU Gemini Render'.freeze unless const_defined?(:EXTENSION_NAME)
-  EXTENSION_VERSION = '1.1.0'.freeze unless const_defined?(:EXTENSION_VERSION)
+  EXTENSION_VERSION = '1.2.0'.freeze unless const_defined?(:EXTENSION_VERSION)
 
   unless file_loaded?(__FILE__)
     ext = SketchupExtension.new(EXTENSION_NAME, 'su_gemini_render/main')

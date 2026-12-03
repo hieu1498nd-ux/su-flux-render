@@ -2,6 +2,7 @@
   'use strict';
 
   var MIN_CROP_PX = 256;
+  var CF_MAX_INPUT_EDGE = 512;
   var MAX_REF_BYTES = 5 * 1024 * 1024;
   var ALLOWED_REF_MIMES = ['image/png', 'image/jpeg', 'image/webp'];
 
@@ -18,8 +19,10 @@
     renderTimer: null,
     renderStartedAt: 0,
     intervention: 'strict',
+    provider: 'cloudflare', // cloudflare | gemini
+    cfgTab: 'cloudflare',
     refTab: 'presets', // presets | upload
-    styleRef: null, // { mode: 'preset', preset_id, title, thumb } | { mode: 'upload', data_url, name, thumb }
+    styleRef: null, // { mode: 'preset', preset_id, title, thumb } | { mode: 'upload', data_url, cf_data_url, name, title, thumb }
     crop: {
       active: false,
       x: 0,
@@ -78,6 +81,111 @@
     var a = Number(parts[0]);
     var b = Number(parts[1]);
     return a > 0 && b > 0 ? a / b : null;
+  }
+
+  function scaleCanvas(sourceEl, sx, sy, sw, sh, maxEdge, mime, quality) {
+    var scale = maxEdge ? Math.min(1, maxEdge / Math.max(sw, sh)) : 1;
+    var dw = Math.max(16, Math.floor(sw * scale));
+    var dh = Math.max(16, Math.floor(sh * scale));
+    var canvas = document.createElement('canvas');
+    canvas.width = dw;
+    canvas.height = dh;
+    var ctx = canvas.getContext('2d');
+    ctx.drawImage(sourceEl, sx, sy, sw, sh, 0, 0, dw, dh);
+    return {
+      dataUrl: canvas.toDataURL(mime || 'image/png', quality),
+      width: dw,
+      height: dh
+    };
+  }
+
+  function resizeDataUrl(dataUrl, maxEdge, cb) {
+    var img = new Image();
+    img.onload = function () {
+      var res = scaleCanvas(img, 0, 0, img.naturalWidth, img.naturalHeight, maxEdge, 'image/jpeg', 0.9);
+      cb(res.dataUrl);
+    };
+    img.onerror = function () {
+      cb(dataUrl);
+    };
+    img.src = dataUrl;
+  }
+
+  /* ---- Provider & Output Options ---- */
+
+  function isProviderReady(provider) {
+    if (!state.config) return false;
+    return provider === 'cloudflare' ? Boolean(state.config.cf_ready) : Boolean(state.config.has_api_key);
+  }
+
+  function syncOutputOptionsForProvider(provider) {
+    state.provider = provider;
+    el('opt-provider').value = provider;
+    var cfg = state.config || {};
+
+    var modelSel = el('opt-model');
+    modelSel.innerHTML = '';
+    var models = provider === 'cloudflare' ? (cfg.available_cf_models || []) : (cfg.available_models || []);
+    models.forEach(function (m) {
+      var opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.label;
+      modelSel.appendChild(opt);
+    });
+    if (provider === 'gemini' && cfg.custom_model) {
+      var customOpt = document.createElement('option');
+      customOpt.value = cfg.custom_model;
+      customOpt.textContent = cfg.custom_model + ' (Tùy chỉnh)';
+      modelSel.appendChild(customOpt);
+    }
+    modelSel.value = provider === 'cloudflare'
+      ? (cfg.cf_model || (models[0] && models[0].id) || '')
+      : (cfg.effective_model || cfg.model || (models[0] && models[0].id) || '');
+
+    var resSel = el('opt-resolution');
+    resSel.innerHTML = '';
+    if (provider === 'cloudflare') {
+      [
+        { value: '768', label: '768 px (Tiết kiệm Neurons)' },
+        { value: '1024', label: '1024 px (Chi tiết cao)' }
+      ].forEach(function (item) {
+        var o = document.createElement('option');
+        o.value = item.value;
+        o.textContent = item.label;
+        resSel.appendChild(o);
+      });
+      resSel.value = cfg.cf_resolution || '768';
+    } else {
+      [
+        { value: '1K', label: '1K (Nhanh)' },
+        { value: '2K', label: '2K (Chi tiết)' },
+        { value: '4K', label: '4K (Cao nhất)' }
+      ].forEach(function (item) {
+        var o = document.createElement('option');
+        o.value = item.value;
+        o.textContent = item.label;
+        resSel.appendChild(o);
+      });
+      resSel.value = cfg.resolution || '1K';
+    }
+
+    var ready = isProviderReady(provider);
+    var settingsBtn = el('btn-settings');
+    settingsBtn.classList.toggle('btn-warn', !ready);
+    el('settings-label').textContent = ready
+      ? (provider === 'cloudflare' ? 'Cloudflare API' : 'Gemini API')
+      : 'Chưa cài đặt API';
+  }
+
+  function setCfgTab(tab) {
+    state.cfgTab = tab;
+    el('cfg-tab-cloudflare').classList.toggle('active', tab === 'cloudflare');
+    el('cfg-tab-cloudflare').setAttribute('aria-selected', String(tab === 'cloudflare'));
+    el('cfg-tab-gemini').classList.toggle('active', tab === 'gemini');
+    el('cfg-tab-gemini').setAttribute('aria-selected', String(tab === 'gemini'));
+    el('cfg-panel-cloudflare').classList.toggle('hidden', tab !== 'cloudflare');
+    el('cfg-panel-gemini').classList.toggle('hidden', tab !== 'gemini');
+    el('cfg-test-result').classList.add('hidden');
   }
 
   /* ---- Mode & Stage Rendering ---- */
@@ -228,34 +336,44 @@
     box.addEventListener('pointercancel', stopDrag);
   }
 
-  function prepareSourceDataUrl() {
+  function prepareSourceBundle() {
     if (!state.capture || !state.capture.data_url) {
       throw new Error('Chưa có ảnh viewport. Hãy nhấn "Chụp lại Viewport" trước.');
     }
 
-    var ratio = parseRatio(el('opt-aspect').value);
-    if (!ratio || !state.crop.active) {
-      return state.capture.data_url;
-    }
-
     var img = el('viewport-img');
-    var scaleX = state.capture.width / state.crop.imgDisplayW;
-    var scaleY = state.capture.height / state.crop.imgDisplayH;
-    var sx = Math.max(0, Math.round(state.crop.x * scaleX));
-    var sy = Math.max(0, Math.round(state.crop.y * scaleY));
-    var sw = Math.min(state.capture.width - sx, Math.round(state.crop.w * scaleX));
-    var sh = Math.min(state.capture.height - sy, Math.round(state.crop.h * scaleY));
+    var sx = 0;
+    var sy = 0;
+    var sw = state.capture.width;
+    var sh = state.capture.height;
+    var fullDataUrl = state.capture.data_url;
 
-    if (sw < MIN_CROP_PX || sh < MIN_CROP_PX) {
-      throw new Error('Vùng ảnh sau khi cắt chỉ còn ' + sw + '×' + sh + 'px (tối thiểu ' + MIN_CROP_PX + '×' + MIN_CROP_PX + 'px).');
+    var ratio = parseRatio(el('opt-aspect').value);
+    if (ratio && state.crop.active) {
+      var scaleX = state.capture.width / state.crop.imgDisplayW;
+      var scaleY = state.capture.height / state.crop.imgDisplayH;
+      sx = Math.max(0, Math.round(state.crop.x * scaleX));
+      sy = Math.max(0, Math.round(state.crop.y * scaleY));
+      sw = Math.min(state.capture.width - sx, Math.round(state.crop.w * scaleX));
+      sh = Math.min(state.capture.height - sy, Math.round(state.crop.h * scaleY));
+
+      if (sw < MIN_CROP_PX || sh < MIN_CROP_PX) {
+        throw new Error('Vùng ảnh sau khi cắt chỉ còn ' + sw + '×' + sh + 'px (tối thiểu ' + MIN_CROP_PX + '×' + MIN_CROP_PX + 'px).');
+      }
+      fullDataUrl = scaleCanvas(img, sx, sy, sw, sh, null, 'image/png').dataUrl;
     }
 
-    var canvas = document.createElement('canvas');
-    canvas.width = sw;
-    canvas.height = sh;
-    var ctx = canvas.getContext('2d');
-    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-    return canvas.toDataURL('image/png');
+    var cfDataUrl = null;
+    if (state.provider === 'cloudflare') {
+      cfDataUrl = scaleCanvas(img, sx, sy, sw, sh, CF_MAX_INPUT_EDGE, 'image/jpeg', 0.9).dataUrl;
+    }
+
+    return {
+      fullDataUrl: fullDataUrl,
+      cfDataUrl: cfDataUrl,
+      width: sw,
+      height: sh
+    };
   }
 
   /* ---- Style & Context Reference (Presets + Upload) ---- */
@@ -367,15 +485,19 @@
         showAlert('Không đọc được dữ liệu ảnh tham chiếu.', 'error');
         return;
       }
-      state.styleRef = {
-        mode: 'upload',
-        data_url: dataUrl,
-        name: file.name,
-        title: 'Ảnh tải lên: ' + file.name,
-        thumb: dataUrl
-      };
-      updateActiveRefBar();
-      showAlert('Đã chọn ảnh tham chiếu: ' + file.name, 'info');
+      // Also prepare <=512px copy so Cloudflare FLUX.2 accepts it directly
+      resizeDataUrl(dataUrl, CF_MAX_INPUT_EDGE, function (cfUrl) {
+        state.styleRef = {
+          mode: 'upload',
+          data_url: dataUrl,
+          cf_data_url: cfUrl,
+          name: file.name,
+          title: 'Ảnh tải lên: ' + file.name,
+          thumb: dataUrl
+        };
+        updateActiveRefBar();
+        showAlert('Đã chọn ảnh tham chiếu: ' + file.name, 'info');
+      });
     };
     reader.onerror = function () {
       showAlert('Không đọc được file ảnh tham chiếu. Thử chọn ảnh khác.', 'error');
@@ -524,40 +646,42 @@
 
   function populateConfigUI(cfg) {
     state.config = cfg;
-    var models = cfg.available_models || [];
 
-    ['opt-model', 'cfg-model'].forEach(function (selectId) {
-      var sel = el(selectId);
-      sel.innerHTML = '';
-      models.forEach(function (m) {
-        var opt = document.createElement('option');
-        opt.value = m.id;
-        opt.textContent = m.label;
-        sel.appendChild(opt);
-      });
-      if (cfg.custom_model) {
-        var customOpt = document.createElement('option');
-        customOpt.value = cfg.custom_model;
-        customOpt.textContent = cfg.custom_model + ' (Tùy chỉnh)';
-        sel.appendChild(customOpt);
-      }
+    // Populate Cloudflare modal selects
+    var cfModelSel = el('cfg-cf-model');
+    cfModelSel.innerHTML = '';
+    (cfg.available_cf_models || []).forEach(function (m) {
+      var opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.label;
+      cfModelSel.appendChild(opt);
     });
+    el('cfg-cf-account').value = cfg.cf_account_id || '';
+    cfModelSel.value = cfg.cf_model || '';
+    el('cfg-cf-resolution').value = cfg.cf_resolution || '768';
+    el('cfg-cf-status').textContent = cfg.has_cf_token
+      ? 'Đã lưu Token (' + cfg.cf_token_masked + '). Để trống ô này nếu muốn giữ nguyên token cũ.'
+      : 'Miễn phí 10.000 Neurons/ngày, không cần thẻ tín dụng. Lưu cục bộ trong AppData.';
 
-    el('opt-model').value = cfg.effective_model || cfg.model;
-    el('opt-resolution').value = cfg.resolution || '1K';
-
-    el('cfg-model').value = cfg.model || (models[0] && models[0].id) || '';
+    // Populate Gemini modal selects
+    var gModelSel = el('cfg-model');
+    gModelSel.innerHTML = '';
+    (cfg.available_models || []).forEach(function (m) {
+      var opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.label;
+      gModelSel.appendChild(opt);
+    });
+    gModelSel.value = cfg.model || '';
     el('cfg-custom-model').value = cfg.custom_model || '';
     el('cfg-base-url').value = cfg.api_base_url || '';
     el('cfg-resolution').value = cfg.resolution || '1K';
     el('cfg-capture-edge').value = String(cfg.capture_max_edge || 1400);
-
-    var settingsBtn = el('btn-settings');
-    settingsBtn.classList.toggle('btn-warn', !cfg.has_api_key);
-    el('settings-label').textContent = cfg.has_api_key ? 'Cài đặt API' : 'Chưa có API Key';
     el('cfg-key-status').textContent = cfg.has_api_key
       ? 'Đã lưu key (' + cfg.api_key_masked + '). Để trống ô này nếu muốn giữ nguyên key cũ.'
-      : 'Chưa có API Key. Key được lưu cục bộ trong AppData, không lưu vào file .skp.';
+      : 'Model ảnh Gemini yêu cầu bật Billing trên AI Studio (hoặc dùng API Base URL proxy).';
+
+    syncOutputOptionsForProvider(cfg.provider || 'cloudflare');
   }
 
   /* ---- History Filmstrip ---- */
@@ -616,43 +740,57 @@
 
     if (active) {
       state.renderStartedAt = Date.now();
+      var prov = (info && info.provider) || state.provider;
+      var provName = prov === 'cloudflare' ? 'Cloudflare FLUX.2' : 'Google Gemini';
       var modelLabel = (info && info.model) || el('opt-model').value;
-      el('render-status-title').textContent = 'Đang render bằng ' + modelLabel + '…';
-      el('render-status-sub').textContent = '0.0s · SketchUp vẫn thao tác bình thường';
+      el('render-status-title').textContent = 'Đang render bằng ' + provName + '…';
+      el('render-status-sub').textContent = '0.0s · ' + modelLabel;
       state.renderTimer = setInterval(function () {
         var elapsed = ((Date.now() - state.renderStartedAt) / 1000).toFixed(1);
-        el('render-status-sub').textContent = elapsed + 's · Đang chờ ảnh từ Google Gemini';
+        el('render-status-sub').textContent = elapsed + 's · SketchUp vẫn thao tác bình thường';
       }, 200);
     }
   }
 
   function startRender() {
     hideAlert();
-    if (!state.config || !state.config.has_api_key) {
-      showAlert('Chưa cấu hình Google Gemini API Key. Hãy nhập API Key trước khi render.', 'warn', { showSettings: true });
-      openSettingsModal();
+    if (!isProviderReady(state.provider)) {
+      var msg = state.provider === 'cloudflare'
+        ? 'Chưa nhập Cloudflare Account ID / API Token (miễn phí, không cần thẻ). Mở Cài đặt API để nhập.'
+        : 'Chưa cấu hình Google Gemini API Key. Hãy nhập API Key hoặc chuyển sang Cloudflare miễn phí.';
+      showAlert(msg, 'warn', { showSettings: true });
+      openSettingsModal(state.provider);
       return;
     }
 
-    var sourceDataUrl;
+    var bundle;
     try {
-      sourceDataUrl = prepareSourceDataUrl();
+      bundle = prepareSourceBundle();
     } catch (err) {
       showAlert(err.message, 'error');
       return;
     }
 
     var styleRefPayload = null;
+    var cfRefDataUrl = null;
     if (state.styleRef) {
       if (state.styleRef.mode === 'preset') {
         styleRefPayload = { mode: 'preset', preset_id: state.styleRef.preset_id };
       } else if (state.styleRef.mode === 'upload') {
         styleRefPayload = { mode: 'upload', data_url: state.styleRef.data_url, name: state.styleRef.name };
+        if (state.provider === 'cloudflare') {
+          cfRefDataUrl = state.styleRef.cf_data_url || state.styleRef.data_url;
+        }
       }
     }
 
     var payload = {
-      image_data_url: sourceDataUrl,
+      provider: state.provider,
+      image_data_url: bundle.fullDataUrl,
+      cf_input_data_url: bundle.cfDataUrl,
+      cf_ref_data_url: cfRefDataUrl,
+      source_width: bundle.width,
+      source_height: bundle.height,
       model: el('opt-model').value,
       resolution: el('opt-resolution').value,
       aspect_ratio: el('opt-aspect').value,
@@ -665,11 +803,16 @@
 
   /* ---- Settings Modal ---- */
 
-  function openSettingsModal() {
+  function openSettingsModal(preferredTab) {
     el('cfg-api-key').value = '';
     el('cfg-api-key').type = 'password';
     el('btn-toggle-key').textContent = 'Hiện';
-    el('cfg-test-result').classList.add('hidden');
+
+    el('cfg-cf-token').value = '';
+    el('cfg-cf-token').type = 'password';
+    el('btn-toggle-cf-token').textContent = 'Hiện';
+
+    setCfgTab(preferredTab || state.provider || 'cloudflare');
     el('settings-dialog').showModal();
   }
 
@@ -697,8 +840,11 @@
         }
         renderHistoryList();
         setViewMode('viewport');
-        if (payload.config && !payload.config.has_api_key) {
-          showAlert('Nhập Google Gemini API Key trong Cài đặt để bắt đầu render.', 'warn', { showSettings: true });
+        if (!isProviderReady(state.provider)) {
+          var initMsg = state.provider === 'cloudflare'
+            ? 'Nhập Cloudflare Account ID + API Token (miễn phí 10.000 Neurons/ngày, không cần thẻ) trong Cài đặt API để bắt đầu.'
+            : 'Nhập Google Gemini API Key trong Cài đặt API để bắt đầu render.';
+          showAlert(initMsg, 'warn', { showSettings: true });
         }
       } else if (event === 'viewport_captured') {
         if (!payload.ok) {
@@ -722,7 +868,7 @@
         }
         populateConfigUI(payload.config);
         closeSettingsModal();
-        showAlert('Đã lưu cài đặt Gemini API.', 'info');
+        showAlert('Đã lưu cài đặt kết nối AI.', 'info');
       } else if (event === 'connection_checked') {
         el('btn-test-api').disabled = false;
         var out = el('cfg-test-result');
@@ -730,9 +876,15 @@
         if (payload.ok) {
           out.classList.add('test-ok');
           var imgs = Array.isArray(payload.image_models) ? payload.image_models : [];
-          out.textContent = imgs.length > 0
-            ? 'Kết nối thành công. Model tạo ảnh khả dụng: ' + imgs.slice(0, 4).join(', ') + '. (Lưu ý: model ảnh cần bật Billing trên AI Studio.)'
-            : 'Kết nối thành công (' + payload.total_models + ' model), chưa thấy model tạo ảnh trong danh sách.';
+          if (payload.provider === 'cloudflare') {
+            out.textContent = imgs.length > 0
+              ? 'Kết nối Cloudflare Workers AI thành công! Sẵn sàng: ' + imgs.slice(0, 3).join(', ')
+              : 'Kết nối Cloudflare thành công! Bạn có thể lưu và render bằng FLUX.2 ngay.';
+          } else {
+            out.textContent = imgs.length > 0
+              ? 'Kết nối Gemini thành công. Model tạo ảnh: ' + imgs.slice(0, 3).join(', ') + '. (Lưu ý: cần Billing trên AI Studio.)'
+              : 'Kết nối thành công (' + payload.total_models + ' model).';
+          }
         } else {
           out.classList.add('test-err');
           out.textContent = payload.error || 'Kiểm tra kết nối thất bại.';
@@ -801,6 +953,9 @@
 
     el('btn-reset').addEventListener('click', resetDefaults);
     el('opt-space').addEventListener('change', toggleSpaceSection);
+    el('opt-provider').addEventListener('change', function () {
+      syncOutputOptionsForProvider(this.value);
+    });
     el('opt-aspect').addEventListener('change', function () {
       if (state.viewMode !== 'viewport') setViewMode('viewport');
       updateCropLayout();
@@ -871,14 +1026,17 @@
     });
 
     // Settings & alerts
-    el('btn-settings').addEventListener('click', openSettingsModal);
-    el('btn-alert-settings').addEventListener('click', openSettingsModal);
+    el('btn-settings').addEventListener('click', function () { openSettingsModal(state.provider); });
+    el('btn-alert-settings').addEventListener('click', function () { openSettingsModal(state.provider); });
     el('btn-alert-billing').addEventListener('click', function () {
       callRuby('open_external', 'https://aistudio.google.com/apikey');
     });
     el('btn-close-settings').addEventListener('click', closeSettingsModal);
     el('btn-cancel-settings').addEventListener('click', closeSettingsModal);
     el('btn-alert-close').addEventListener('click', hideAlert);
+
+    el('cfg-tab-cloudflare').addEventListener('click', function () { setCfgTab('cloudflare'); });
+    el('cfg-tab-gemini').addEventListener('click', function () { setCfgTab('gemini'); });
 
     el('btn-toggle-key').addEventListener('click', function () {
       var inp = el('cfg-api-key');
@@ -887,8 +1045,21 @@
       this.textContent = showing ? 'Hiện' : 'Ẩn';
     });
 
+    el('btn-toggle-cf-token').addEventListener('click', function () {
+      var inp = el('cfg-cf-token');
+      var showing = inp.type === 'text';
+      inp.type = showing ? 'password' : 'text';
+      this.textContent = showing ? 'Hiện' : 'Ẩn';
+    });
+
     el('btn-get-key').addEventListener('click', function () {
       callRuby('open_external', 'https://aistudio.google.com/apikey');
+    });
+    el('btn-cf-dashboard').addEventListener('click', function () {
+      callRuby('open_external', 'https://dash.cloudflare.com/');
+    });
+    el('btn-cf-tokens').addEventListener('click', function () {
+      callRuby('open_external', 'https://dash.cloudflare.com/profile/api-tokens');
     });
 
     el('btn-test-api').addEventListener('click', function () {
@@ -897,6 +1068,9 @@
       out.classList.remove('hidden', 'test-ok', 'test-err');
       out.textContent = 'Đang kiểm tra kết nối API…';
       callRuby('test_connection', JSON.stringify({
+        provider: state.cfgTab,
+        cf_account_id: el('cfg-cf-account').value.trim(),
+        cf_api_token: el('cfg-cf-token').value.trim(),
         api_key: el('cfg-api-key').value.trim(),
         api_base_url: el('cfg-base-url').value.trim()
       }));
@@ -905,7 +1079,14 @@
     el('settings-form').addEventListener('submit', function (e) {
       e.preventDefault();
       var newKey = el('cfg-api-key').value.trim();
+      var newCfToken = el('cfg-cf-token').value.trim();
       var payload = {
+        provider: state.cfgTab,
+        cf_account_id: el('cfg-cf-account').value.trim(),
+        cf_api_token: newCfToken,
+        keep_existing_cf_token: newCfToken === '' && Boolean(state.config && state.config.has_cf_token),
+        cf_model: el('cfg-cf-model').value,
+        cf_resolution: el('cfg-cf-resolution').value,
         api_key: newKey,
         keep_existing_key: newKey === '' && Boolean(state.config && state.config.has_api_key),
         api_base_url: el('cfg-base-url').value.trim(),

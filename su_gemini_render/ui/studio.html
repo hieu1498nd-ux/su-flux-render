@@ -393,17 +393,20 @@
         <!-- Output settings -->
         <section class="group">
           <div class="field">
-            <label for="opt-model">Model Gemini</label>
+            <label for="opt-provider">Nhà cung cấp AI</label>
+            <select id="opt-provider">
+              <option value="cloudflare">Cloudflare Workers AI (Miễn phí · FLUX.2)</option>
+              <option value="gemini">Google Gemini API (Cần Billing)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="opt-model">Model AI</label>
             <select id="opt-model"></select>
           </div>
           <div class="field-grid">
             <div class="field">
               <label for="opt-resolution">Độ phân giải</label>
-              <select id="opt-resolution">
-                <option value="1K">1K (Nhanh)</option>
-                <option value="2K">2K (Chi tiết)</option>
-                <option value="4K">4K (Cao nhất)</option>
-              </select>
+              <select id="opt-resolution"></select>
             </div>
             <div class="field">
               <label for="opt-aspect">Tỉ lệ ảnh</label>
@@ -431,55 +434,102 @@
   <dialog id="settings-dialog" class="modal" aria-labelledby="settings-modal-title">
     <form id="settings-form" method="dialog" class="modal-card">
       <div class="modal-head">
-        <h2 id="settings-modal-title">Cài đặt Google Gemini API</h2>
+        <h2 id="settings-modal-title">Cài đặt kết nối AI</h2>
         <button type="button" id="btn-close-settings" class="btn btn-ghost btn-small">Đóng</button>
       </div>
 
       <div class="modal-body">
         <div class="field">
-          <div class="label-row">
-            <label for="cfg-api-key">Gemini API Key</label>
-            <button type="button" id="btn-get-key" class="link-btn">Lấy key tại Google AI Studio</button>
+          <span class="field-label">Nhà cung cấp mặc định</span>
+          <div class="segmented segmented-2" role="tablist" aria-label="Chọn nhà cung cấp AI">
+            <button type="button" role="tab" id="cfg-tab-cloudflare" class="seg-btn active" aria-selected="true">Cloudflare (Miễn phí)</button>
+            <button type="button" role="tab" id="cfg-tab-gemini" class="seg-btn" aria-selected="false">Google Gemini</button>
           </div>
-          <div class="key-input-wrap">
-            <input type="password" id="cfg-api-key" autocomplete="off" placeholder="AIza…">
-            <button type="button" id="btn-toggle-key" class="btn btn-ghost btn-small">Hiện</button>
+        </div>
+
+        <!-- Cloudflare Workers AI config -->
+        <div id="cfg-panel-cloudflare" class="field-stack">
+          <div class="field">
+            <div class="label-row">
+              <label for="cfg-cf-account">Cloudflare Account ID</label>
+              <button type="button" id="btn-cf-dashboard" class="link-btn">Mở Cloudflare Dashboard</button>
+            </div>
+            <input type="text" id="cfg-cf-account" autocomplete="off" placeholder="Chuỗi 32 ký tự hex (xem trong Workers &amp; Pages → Account ID)">
           </div>
-          <p id="cfg-key-status" class="helper-note">Key được lưu cục bộ trong thư mục AppData của máy, không lưu vào file .skp.</p>
+
+          <div class="field">
+            <div class="label-row">
+              <label for="cfg-cf-token">Cloudflare API Token (Workers AI)</label>
+              <button type="button" id="btn-cf-tokens" class="link-btn">Tạo API Token miễn phí</button>
+            </div>
+            <div class="key-input-wrap">
+              <input type="password" id="cfg-cf-token" autocomplete="off" placeholder="Token có quyền Account → Workers AI → Read/Edit">
+              <button type="button" id="btn-toggle-cf-token" class="btn btn-ghost btn-small">Hiện</button>
+            </div>
+            <p id="cfg-cf-status" class="helper-note">Miễn phí 10.000 Neurons/ngày, không cần thẻ tín dụng. Lưu cục bộ trong AppData.</p>
+          </div>
+
+          <div class="field-grid">
+            <div class="field">
+              <label for="cfg-cf-model">Model FLUX.2 mặc định</label>
+              <select id="cfg-cf-model"></select>
+            </div>
+            <div class="field">
+              <label for="cfg-cf-resolution">Độ phân giải mặc định</label>
+              <select id="cfg-cf-resolution">
+                <option value="768">768 px (Tiết kiệm Neurons)</option>
+                <option value="1024">1024 px (Chi tiết cao)</option>
+              </select>
+            </div>
+          </div>
         </div>
 
-        <div class="field">
-          <label for="cfg-model">Model mặc định</label>
-          <select id="cfg-model"></select>
-        </div>
+        <!-- Google Gemini config -->
+        <div id="cfg-panel-gemini" class="field-stack hidden">
+          <div class="field">
+            <div class="label-row">
+              <label for="cfg-api-key">Gemini API Key</label>
+              <button type="button" id="btn-get-key" class="link-btn">Lấy key tại Google AI Studio</button>
+            </div>
+            <div class="key-input-wrap">
+              <input type="password" id="cfg-api-key" autocomplete="off" placeholder="AIza…">
+              <button type="button" id="btn-toggle-key" class="btn btn-ghost btn-small">Hiện</button>
+            </div>
+            <p id="cfg-key-status" class="helper-note">Model ảnh Gemini yêu cầu bật Billing trên AI Studio (hoặc dùng API Base URL proxy).</p>
+          </div>
 
-        <div class="field">
-          <label for="cfg-custom-model">Model ID tùy chỉnh (để trống nếu dùng danh sách trên)</label>
-          <input type="text" id="cfg-custom-model" placeholder="Ví dụ: gemini-3.1-flash-image-preview">
-        </div>
+          <div class="field">
+            <label for="cfg-model">Model mặc định</label>
+            <select id="cfg-model"></select>
+          </div>
 
-        <div class="field">
-          <label for="cfg-base-url">API Base URL tùy chỉnh (tùy chọn cho proxy tương thích Gemini)</label>
-          <input type="text" id="cfg-base-url" placeholder="Mặc định: https://generativelanguage.googleapis.com/v1beta/models">
-        </div>
+          <div class="field">
+            <label for="cfg-custom-model">Model ID tùy chỉnh (để trống nếu dùng danh sách trên)</label>
+            <input type="text" id="cfg-custom-model" placeholder="Ví dụ: gemini-3.1-flash-image-preview">
+          </div>
 
-        <div class="field-grid">
+          <div class="field">
+            <label for="cfg-base-url">API Base URL tùy chỉnh (tùy chọn cho proxy tương thích Gemini)</label>
+            <input type="text" id="cfg-base-url" placeholder="Mặc định: https://generativelanguage.googleapis.com/v1beta/models">
+          </div>
+
           <div class="field">
             <label for="cfg-resolution">Độ phân giải mặc định</label>
             <select id="cfg-resolution">
-              <option value="1K">1K</option>
-              <option value="2K">2K</option>
-              <option value="4K">4K</option>
+              <option value="1K">1K (Nhanh)</option>
+              <option value="2K">2K (Chi tiết)</option>
+              <option value="4K">4K (Cao nhất)</option>
             </select>
           </div>
-          <div class="field">
-            <label for="cfg-capture-edge">Cạnh tối đa khi chụp Viewport</label>
-            <select id="cfg-capture-edge">
-              <option value="1024">1024 px</option>
-              <option value="1400">1400 px (Khuyên dùng)</option>
-              <option value="2048">2048 px</option>
-            </select>
-          </div>
+        </div>
+
+        <div class="field">
+          <label for="cfg-capture-edge">Cạnh tối đa khi chụp Viewport</label>
+          <select id="cfg-capture-edge">
+            <option value="1024">1024 px</option>
+            <option value="1400">1400 px (Khuyên dùng)</option>
+            <option value="2048">2048 px</option>
+          </select>
         </div>
 
         <p id="cfg-test-result" class="helper-note hidden" role="status" aria-live="polite"></p>

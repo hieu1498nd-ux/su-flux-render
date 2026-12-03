@@ -11,6 +11,7 @@ require File.join(PLUGIN_ROOT, 'preset_catalog')
 require File.join(PLUGIN_ROOT, 'prompt_builder')
 require File.join(PLUGIN_ROOT, 'capture_service')
 require File.join(PLUGIN_ROOT, 'gemini_client')
+require File.join(PLUGIN_ROOT, 'cloudflare_client')
 require File.join(PLUGIN_ROOT, 'history_store')
 
 module SUGeminiRenderTests
@@ -138,6 +139,39 @@ module SUGeminiRenderTests
     }))
     assert(models_ok[:ok] && models_ok[:image_models] == ['gemini-3.1-flash-image-preview'], 'models parser failed')
     results << 'gemini_client: ok'
+
+    # 4b. CloudflareClient multipart UTF-8+binary, dimensions, binary & JSON responses
+    cw, ch = SUGeminiRender::CloudflareClient.resolve_dimensions('16:9', '1024')
+    assert(cw == 1024 && ch == 576 && (cw % 16 == 0) && (ch % 16 == 0), "unexpected cf dims: #{cw}x#{ch}")
+    ct, mp_body = SUGeminiRender::CloudflareClient.build_multipart_body(
+      prompt: 'Phòng khách hiện đại ánh sáng ấm',
+      image_bytes: SAMPLE_PNG,
+      image_mime: 'image/png',
+      reference_bytes: SAMPLE_PNG,
+      reference_mime: 'image/png',
+      width: 768,
+      height: 576,
+      model: '@cf/black-forest-labs/flux-2-dev'
+    )
+    assert(ct.start_with?('multipart/form-data; boundary='), 'missing multipart boundary')
+    assert(mp_body.encoding == Encoding::BINARY, 'multipart body must be binary')
+    assert(mp_body.include?('name="input_image_0"'.b) && mp_body.include?('name="input_image_1"'.b), 'missing input_image_0/1')
+
+    cf_bin = SUGeminiRender::CloudflareClient.parse_response(200, SAMPLE_PNG)
+    assert(cf_bin[:ok] && cf_bin[:mime_type] == 'image/png' && cf_bin[:width] == 1, 'cf raw binary parse failed')
+
+    cf_json = SUGeminiRender::CloudflareClient.parse_response(200, JSON.generate({
+      'success' => true,
+      'result' => { 'image' => Base64.strict_encode64(SAMPLE_PNG) }
+    }))
+    assert(cf_json[:ok] && cf_json[:mime_type] == 'image/png' && cf_json[:width] == 1, 'cf json base64 parse failed')
+
+    cf_429 = SUGeminiRender::CloudflareClient.parse_response(429, JSON.generate({
+      'success' => false,
+      'errors' => [{ 'message' => 'Daily neuron limit reached' }]
+    }))
+    assert(!cf_429[:ok] && cf_429[:error].include?('10.000 Neurons'), 'cf 429 error mapping failed')
+    results << 'cloudflare_client: ok'
 
     # 5. HistoryStore CRUD + path traversal guard
     Dir.mktmpdir('sugr_test_') do |tmp|

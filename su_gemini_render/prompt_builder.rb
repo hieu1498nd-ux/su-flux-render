@@ -129,11 +129,17 @@ module SUGeminiRender
       end
 
       lines = []
+      zero_based = opts['image_numbering'].to_s == 'zero_based'
+      src_img_label = zero_based ? 'image 0' : 'Image 1'
+      ref_img_label = zero_based ? 'image 1' : 'Image 2'
+
       if opts['has_style_reference']
-        lines << "Image 1 is the SketchUp 3D model viewport to render into a photorealistic architectural photograph of #{SPACES.fetch(space, SPACES['auto'])}."
-        lines << 'Image 2 is the style and context reference image. Match Image 2 lighting mood, color palette, atmosphere, material realism, and surrounding context tone ONLY. Strictly keep the camera angle, perspective, geometry, proportions, and layout from Image 1; do not copy Image 2 room layout or architecture.'
+        lines << "Transform #{src_img_label} (the SketchUp 3D model viewport) into a photorealistic architectural photograph of #{SPACES.fetch(space, SPACES['auto'])}."
+        lines << "Use #{ref_img_label} as the style and context reference ONLY: match its lighting mood, color palette, atmosphere, material realism, and surrounding context tone. Strictly keep the camera angle, perspective, geometry, proportions, and layout from #{src_img_label}; do not copy #{ref_img_label} room layout or architecture."
         ref_hint = opts['style_reference_hint'].to_s.strip
         lines << "Reference context guidance: #{ref_hint}" unless ref_hint.empty?
+      elsif zero_based
+        lines << "Transform #{src_img_label} (the SketchUp 3D model screenshot) into a photorealistic architectural photograph of #{SPACES.fetch(space, SPACES['auto'])}."
       else
         lines << "Transform this SketchUp 3D model screenshot into a photorealistic architectural render of #{SPACES.fetch(space, SPACES['auto'])}."
       end

@@ -6,6 +6,7 @@ require_relative 'preset_catalog'
 require_relative 'prompt_builder'
 require_relative 'capture_service'
 require_relative 'gemini_client'
+require_relative 'cloudflare_client'
 require_relative 'history_store'
 require_relative 'bridge'
 
