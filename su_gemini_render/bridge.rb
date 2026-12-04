@@ -171,7 +171,7 @@ module SUGeminiRender
         endpoint: endpoint,
         prompt: compiled_prompt,
         control_image_data_url: image_data_url,
-        control_mode: mode == 'canny' ? 'canny' : 'depth',
+        control_mode: mode.include?('canny') ? 'canny' : 'depth',
         control_scale: control_scale,
         width: out_w,
         height: out_h,

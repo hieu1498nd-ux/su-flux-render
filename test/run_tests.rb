@@ -42,22 +42,28 @@ module SUGeminiRenderTests
     assert(p_edit.include?('đổi tường thành màu gỗ sồi') && p_edit.include?('Strictly preserve'), 'chat edit prompt invalid')
     results << 'prompt_builder: ok'
 
-    # 2. FalClient ControlNet + Edit payloads + Queue parsers
+    # 2. FalClient ControlNet (Depth Pro, Depth LoRA, General Canny Union) + Edit payloads + Queue parsers
     data_url = "data:image/png;base64,#{Base64.strict_encode64(SAMPLE_PNG)}"
-    cn_lora = SUGeminiRender::FalClient.build_controlnet_payload(
-      endpoint: 'fal-ai/flux-control-lora-depth',
+    cn_pro = SUGeminiRender::FalClient.build_controlnet_payload(
+      endpoint: 'fal-ai/flux-pro/v1/depth',
       prompt: p_base,
       control_image_data_url: data_url,
-      control_mode: 'depth',
-      control_scale: 0.9,
       width: 1024,
       height: 768
     )
-    assert(cn_lora['control_image_url'] == data_url, 'control_image_url missing')
-    assert(cn_lora['control_lora_strength'] == 0.9, 'control_lora_strength missing')
+    assert(cn_pro['control_image_url'] == data_url && cn_pro['safety_tolerance'] == '2', 'flux-pro depth payload invalid')
 
-    cn_std = SUGeminiRender::FalClient.build_controlnet_payload(
-      endpoint: 'fal-ai/flux-controlnet',
+    cn_lora = SUGeminiRender::FalClient.build_controlnet_payload(
+      endpoint: 'fal-ai/flux-lora-depth',
+      prompt: p_base,
+      control_image_data_url: data_url,
+      width: 1024,
+      height: 768
+    )
+    assert(cn_lora['image_url'] == data_url && cn_lora['enable_safety_checker'] == true, 'flux-lora-depth payload invalid')
+
+    cn_union = SUGeminiRender::FalClient.build_controlnet_payload(
+      endpoint: 'fal-ai/flux-general',
       prompt: p_base,
       control_image_data_url: data_url,
       control_mode: 'canny',
@@ -65,7 +71,8 @@ module SUGeminiRenderTests
       width: 1024,
       height: 576
     )
-    assert(cn_std['controlnet_conditioning_scale'] == 0.85 && cn_std['control_mode'] == 'canny', 'flux-controlnet payload invalid')
+    first_ctrl = cn_union.dig('controlnet_unions', 0, 'controls', 0)
+    assert(first_ctrl && first_ctrl['control_mode'] == 'canny' && first_ctrl['conditioning_scale'] == 0.85, 'flux-general union payload invalid')
 
     edit_pl = SUGeminiRender::FalClient.build_edit_payload(
       prompt: p_edit,

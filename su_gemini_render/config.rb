@@ -6,26 +6,26 @@ require 'fileutils'
 module SUGeminiRender
   module Config
     APP_DIR_NAME = 'SUGeminiRender'.freeze
-    DEFAULT_CONTROLNET_MODE = 'depth'.freeze
-    DEFAULT_CONTROLNET_ENDPOINT = 'fal-ai/flux-control-lora-depth'.freeze
+    DEFAULT_CONTROLNET_MODE = 'depth_pro'.freeze
+    DEFAULT_CONTROLNET_ENDPOINT = 'fal-ai/flux-pro/v1/depth'.freeze
     DEFAULT_EDIT_ENDPOINT = 'fal-ai/flux/dev/image-to-image'.freeze
     DEFAULT_RESOLUTION = '1024'.freeze
 
     CONTROLNET_MODES = [
       {
-        id: 'depth',
-        endpoint: 'fal-ai/flux-control-lora-depth',
-        label: 'Flux ControlNet Depth (Khuyên dùng · Giữ phối cảnh 3D & chiều sâu)'
+        id: 'depth_pro',
+        endpoint: 'fal-ai/flux-pro/v1/depth',
+        label: 'FLUX.1 Pro Depth (Khuyên dùng · Khóa phối cảnh 3D chuẩn nhất)'
       },
       {
-        id: 'canny',
-        endpoint: 'fal-ai/flux-control-lora-canny',
-        label: 'Flux ControlNet Canny (Khóa nét cứng kiến trúc 100%)'
+        id: 'depth_lora',
+        endpoint: 'fal-ai/flux-lora-depth',
+        label: 'FLUX.1 Dev Depth LoRA (Nhanh · Chi phí thấp hơn)'
       },
       {
-        id: 'flux_controlnet',
-        endpoint: 'fal-ai/flux-controlnet',
-        label: 'Flux ControlNet (fal-ai/flux-controlnet)'
+        id: 'canny_union',
+        endpoint: 'fal-ai/flux-general',
+        label: 'FLUX.1 General Canny ControlNet (Khóa nét cứng kiến trúc)'
       }
     ].freeze
 

@@ -6,9 +6,11 @@ require 'base64'
 module SUGeminiRender
   class FalClient
     QUEUE_BASE = 'https://queue.fal.run'.freeze
-    DEFAULT_DEPTH_ENDPOINT = 'fal-ai/flux-control-lora-depth'.freeze
-    DEFAULT_CANNY_ENDPOINT = 'fal-ai/flux-control-lora-canny'.freeze
-    DEFAULT_CONTROLNET_ENDPOINT = 'fal-ai/flux-controlnet'.freeze
+    AUTH_CHECK_URL = 'https://api.fal.ai/v1/models?limit=1'.freeze
+    DEFAULT_DEPTH_PRO_ENDPOINT = 'fal-ai/flux-pro/v1/depth'.freeze
+    DEFAULT_DEPTH_LORA_ENDPOINT = 'fal-ai/flux-lora-depth'.freeze
+    DEFAULT_CANNY_GENERAL_ENDPOINT = 'fal-ai/flux-general'.freeze
+    DEFAULT_CONTROLNET_UNION_PATH = 'Shakker-Labs/FLUX.1-dev-ControlNet-Union-Pro'.freeze
     DEFAULT_EDIT_ENDPOINT = 'fal-ai/flux/dev/image-to-image'.freeze
 
     MAX_INPUT_BYTES = 15 * 1024 * 1024
@@ -109,13 +111,12 @@ module SUGeminiRender
       )
     end
 
-    # Lightweight auth check without spending render credits
+    # Lightweight auth check via Fal Platform API without spending render credits
     def check_connection_async(api_key:, &callback)
       key = api_key.to_s.strip
       raise 'Chưa nhập FAL_API_KEY để kiểm tra.' if key.empty?
 
-      url = "#{QUEUE_BASE}/fal-ai/flux/dev/requests/00000000-0000-0000-0000-000000000000/status"
-      req = Sketchup::Http::Request.new(url, Sketchup::Http::GET)
+      req = Sketchup::Http::Request.new(AUTH_CHECK_URL, Sketchup::Http::GET)
       req.headers = { 'Authorization' => "Key #{key}" }
       @check_request = req
 
@@ -125,10 +126,12 @@ module SUGeminiRender
         if code == 0
           callback.call(ok: false, error: 'Không kết nối được tới Fal.ai. Kiểm tra Internet hoặc tường lửa.')
         elsif code == 401 || code == 403
-          callback.call(ok: false, error: 'FAL_API_KEY không hợp lệ hoặc đã bị thu hồi (HTTP 401/403).')
-        else
-          # 404/400/200 on dummy request_id means Authorization succeeded
+          callback.call(ok: false, error: 'FAL_API_KEY không hợp lệ hoặc sai định dạng (HTTP 401/403). Kiểm tra lại key trên fal.ai/dashboard/keys.')
+        elsif code >= 200 && code < 300
           callback.call(ok: true, message: 'Kết nối Fal.ai thành công! FAL_API_KEY hợp lệ và sẵn sàng render Flux ControlNet.')
+        else
+          parsed = self.class.parse_json_safe(response.body.to_s)
+          callback.call(self.class.build_http_error(code, parsed, response.body.to_s))
         end
       end
     end
@@ -223,26 +226,58 @@ module SUGeminiRender
       scale = [[control_scale.to_f, 0.1].max, 1.5].min.round(2)
       step_count = [[steps.to_i, 10].max, 50].min
       cfg_scale = [[guidance_scale.to_f, 1.0].max, 20.0].min.round(2)
+      ep = endpoint.to_s.strip
 
-      payload = {
+      base = {
         'prompt' => text,
-        'control_image_url' => control_url,
         'image_size' => { 'width' => width.to_i, 'height' => height.to_i },
         'num_inference_steps' => step_count,
         'guidance_scale' => cfg_scale,
         'num_images' => 1,
-        'output_format' => 'png',
-        'enable_safety_checker' => true
+        'output_format' => 'png'
       }
 
-      if endpoint.to_s.include?('control-lora')
-        payload['control_lora_strength'] = scale
+      if ep == DEFAULT_DEPTH_PRO_ENDPOINT || ep.start_with?('fal-ai/flux-pro/')
+        # Verified OpenAPI FluxProV1DepthInput: prompt + control_image_url + safety_tolerance
+        base.merge(
+          'control_image_url' => control_url,
+          'safety_tolerance' => '2'
+        )
+      elsif ep == DEFAULT_DEPTH_LORA_ENDPOINT
+        # Verified OpenAPI FluxLoraDepthInput: prompt + image_url + enable_safety_checker
+        base.merge(
+          'image_url' => control_url,
+          'enable_safety_checker' => true
+        )
+      elsif ep == DEFAULT_CANNY_GENERAL_ENDPOINT
+        # Verified OpenAPI FluxGeneralInput: controlnet_unions with Canny/Depth mode
+        mode = %w[canny depth].include?(control_mode.to_s) ? control_mode.to_s : 'canny'
+        base.merge(
+          'enable_safety_checker' => true,
+          'controlnet_unions' => [
+            {
+              'path' => DEFAULT_CONTROLNET_UNION_PATH,
+              'controls' => [
+                {
+                  'control_image_url' => control_url,
+                  'control_mode' => mode,
+                  'conditioning_scale' => scale,
+                  'start_percentage' => 0.0,
+                  'end_percentage' => 1.0
+                }
+              ]
+            }
+          ]
+        )
       else
-        payload['controlnet_conditioning_scale'] = scale
-        payload['control_mode'] = %w[depth canny].include?(control_mode.to_s) ? control_mode.to_s : 'depth'
+        # Generic custom ControlNet endpoint fallback
+        base.merge(
+          'control_image_url' => control_url,
+          'controlnet_conditioning_scale' => scale,
+          'control_mode' => %w[depth canny].include?(control_mode.to_s) ? control_mode.to_s : 'depth',
+          'enable_safety_checker' => true
+        )
       end
-
-      payload
     end
 
     def self.build_edit_payload(prompt:, image_url:, strength: 0.55, steps: 30, guidance_scale: 3.5)

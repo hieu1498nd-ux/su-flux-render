@@ -459,7 +459,7 @@
         opt.textContent = m.label;
         sel.appendChild(opt);
       });
-      sel.value = cfg.controlnet_mode || 'depth';
+      sel.value = cfg.controlnet_mode || 'depth_pro';
     });
 
     var resSel = el('opt-resolution');
@@ -644,6 +644,9 @@
   window.SUGR = {
     dispatch: function (event, payload) {
       if (event === 'init') {
+        if (payload.config && !Array.isArray(payload.config.controlnet_modes)) {
+          showAlert('SketchUp đang nạp bộ nhớ plugin phiên bản cũ. Hãy đóng hoàn toàn SketchUp 2022 rồi mở lại để dùng bản Fal.ai v2.0.0.', 'error');
+        }
         if (payload.config) populateConfigUI(payload.config);
         state.presets = Array.isArray(payload.presets) ? payload.presets : [];
         renderPresetGrid();
@@ -676,13 +679,18 @@
         img.onload = function () { setViewMode('viewport'); };
         img.src = payload.capture.data_url;
       } else if (event === 'settings_saved') {
+        el('btn-save-settings').disabled = false;
         if (!payload.ok) {
+          var saveOut = el('cfg-test-result');
+          saveOut.classList.remove('hidden', 'test-ok', 'test-err');
+          saveOut.classList.add('test-err');
+          saveOut.textContent = payload.error || 'Không lưu được cài đặt.';
           showAlert(payload.error || 'Không lưu được cài đặt.', 'error');
           return;
         }
         populateConfigUI(payload.config);
         closeSettingsModal();
-        showAlert('Đã lưu cài đặt Fal.ai API.', 'info');
+        showAlert('Đã lưu cài đặt Fal.ai API thành công.', 'info');
       } else if (event === 'connection_checked') {
         el('btn-test-api').disabled = false;
         var out = el('cfg-test-result');
@@ -845,6 +853,10 @@
     el('settings-form').addEventListener('submit', function (e) {
       e.preventDefault();
       var newKey = el('cfg-fal-key').value.trim();
+      el('btn-save-settings').disabled = true;
+      var saveOut = el('cfg-test-result');
+      saveOut.classList.remove('hidden', 'test-ok', 'test-err');
+      saveOut.textContent = 'Đang lưu cài đặt…';
       var payload = {
         fal_api_key: newKey,
         keep_existing_key: newKey === '' && Boolean(state.config && state.config.has_fal_key),
