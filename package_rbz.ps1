@@ -1,16 +1,13 @@
 param(
-  [string]$Version = "1.2.0"
+  [string]$Version = "2.0.0"
 )
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$OutZip = Join-Path $Root "su_gemini_render-$Version.zip"
-$OutRbz = Join-Path $Root "su_gemini_render-$Version.rbz"
+$OutRbz = Join-Path $Root "su_flux_render-$Version.rbz"
 
-if (Test-Path $OutZip) { Remove-Item $OutZip -Force }
 if (Test-Path $OutRbz) { Remove-Item $OutRbz -Force }
 
-# Build ZIP with forward-slash relative paths so SketchUp Extension Manager extracts cleanly
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 

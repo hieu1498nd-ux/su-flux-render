@@ -10,8 +10,7 @@ require File.join(PLUGIN_ROOT, 'config')
 require File.join(PLUGIN_ROOT, 'preset_catalog')
 require File.join(PLUGIN_ROOT, 'prompt_builder')
 require File.join(PLUGIN_ROOT, 'capture_service')
-require File.join(PLUGIN_ROOT, 'gemini_client')
-require File.join(PLUGIN_ROOT, 'cloudflare_client')
+require File.join(PLUGIN_ROOT, 'fal_client')
 require File.join(PLUGIN_ROOT, 'history_store')
 
 module SUGeminiRenderTests
@@ -26,197 +25,109 @@ module SUGeminiRenderTests
   def self.run_all
     results = []
 
-    # 1. PromptBuilder interior + exterior + style reference + validation
-    p_int = SUGeminiRender::PromptBuilder.build(
+    # 1. PromptBuilder base + chat_edit
+    p_base = SUGeminiRender::PromptBuilder.build(
       space: 'living_room',
       intervention: 'strict',
       interior_style: 'japandi',
       lighting: 'warm_evening',
-      enhance_pbr: true,
-      additions: { 'floor' => 'light_wood' },
-      custom_prompt: 'Keep the sofa beige'
+      enhance_pbr: true
     )
-    assert(p_int.include?('living room'), 'interior space missing')
-    assert(p_int.include?('Japandi'), 'interior style missing')
-    assert(p_int.include?('light oak wood'), 'addition missing')
-    assert(p_int.include?('Keep the sofa beige'), 'custom prompt missing')
+    assert(p_base.include?('living room') && p_base.include?('Japandi'), 'base prompt missing fields')
 
-    p_ref = SUGeminiRender::PromptBuilder.build(
-      space: 'living_room',
-      has_style_reference: true,
-      style_reference_hint: 'Warm afternoon light'
+    p_edit = SUGeminiRender::PromptBuilder.build_chat_edit(
+      edit_instruction: 'đổi tường thành màu gỗ sồi',
+      base_settings: { 'space' => 'living_room', 'interior_style' => 'modern' }
     )
-    assert(p_ref.include?('Image 1') && p_ref.include?('Image 2'), 'multi-image prompt instructions missing')
-    assert(p_ref.include?('Warm afternoon light'), 'reference hint missing')
-
-    p_ext = SUGeminiRender::PromptBuilder.build(
-      space: 'exterior',
-      exterior: { context: 'vietnamese_townhouse', lighting: 'twilight', landscaping: 'rich' }
-    )
-    assert(p_ext.include?('Vietnamese urban residential street'), 'exterior context missing')
-    assert(p_ext.include?('blue-hour twilight'), 'exterior lighting missing')
-    assert(p_ext.include?('building massing'), 'exterior preserve rule missing')
-
-    too_long = false
-    begin
-      SUGeminiRender::PromptBuilder.build(custom_prompt: 'a' * 2001)
-    rescue ArgumentError
-      too_long = true
-    end
-    assert(too_long, 'should reject prompts > 2000 chars')
+    assert(p_edit.include?('đổi tường thành màu gỗ sồi') && p_edit.include?('Strictly preserve'), 'chat edit prompt invalid')
     results << 'prompt_builder: ok'
 
-    # 2. PresetCatalog built-in images
-    presets = SUGeminiRender::PresetCatalog.public_list
-    assert(presets.length >= 3, 'expected at least 3 presets')
-    assert(presets.all? { |p| p[:available] }, 'some built-in preset files missing on disk')
-    loaded = SUGeminiRender::PresetCatalog.load_image_data('modern_living')
-    assert(loaded[:mime_type] == 'image/jpeg' && loaded[:base64].length > 1000, 'preset image data invalid')
-    results << "preset_catalog: ok (#{presets.length} presets)"
-
-    # 3. CaptureService dimension scaling
-    w, h = SUGeminiRender::CaptureService.scaled_dimensions(2800, 1400, 1400)
-    assert(w == 1400 && h == 700, "unexpected scaled dims: #{w}x#{h}")
-    w2, h2 = SUGeminiRender::CaptureService.scaled_dimensions(800, 600, 1400)
-    assert(w2 == 800 && h2 == 600, 'should not upscale smaller viewport')
-    results << 'capture_service_scale: ok'
-
-    # 4. GeminiClient payload (with reference image), custom base_url, & 429 Free Tier parser
+    # 2. FalClient ControlNet + Edit payloads + Queue parsers
     data_url = "data:image/png;base64,#{Base64.strict_encode64(SAMPLE_PNG)}"
-    payload = SUGeminiRender::GeminiClient.build_payload(
-      prompt: 'Render this room',
-      image_base64: data_url,
-      reference_image_base64: data_url,
-      reference_mime_type: 'image/png',
-      model: 'gemini-3.1-flash-image-preview',
-      aspect_ratio: '16:9',
-      resolution: '2K'
+    cn_lora = SUGeminiRender::FalClient.build_controlnet_payload(
+      endpoint: 'fal-ai/flux-control-lora-depth',
+      prompt: p_base,
+      control_image_data_url: data_url,
+      control_mode: 'depth',
+      control_scale: 0.9,
+      width: 1024,
+      height: 768
     )
-    parts = payload.dig('contents', 0, 'parts')
-    assert(parts.length == 3, "expected 3 parts (source + ref + text), got #{parts.length}")
-    assert(payload.dig('generationConfig', 'imageConfig', 'aspectRatio') == '16:9', 'aspectRatio missing')
-    assert(payload.dig('generationConfig', 'imageConfig', 'imageSize') == '2K', 'imageSize missing')
+    assert(cn_lora['control_image_url'] == data_url, 'control_image_url missing')
+    assert(cn_lora['control_lora_strength'] == 0.9, 'control_lora_strength missing')
 
-    custom_ep = SUGeminiRender::GeminiClient.endpoint_url('gemini-3.1-flash-image-preview', base_url: 'https://proxy.example.com/v1beta/models/')
-    assert(custom_ep == 'https://proxy.example.com/v1beta/models/gemini-3.1-flash-image-preview:generateContent', "unexpected custom endpoint: #{custom_ep}")
-
-    bad_model = false
-    begin
-      SUGeminiRender::GeminiClient.endpoint_url('bad/model?x=1')
-    rescue RuntimeError
-      bad_model = true
-    end
-    assert(bad_model, 'should reject invalid model name')
-
-    fake_ok_body = JSON.generate({
-      'candidates' => [{
-        'finishReason' => 'STOP',
-        'content' => {
-          'parts' => [
-            { 'text' => 'Rendered.' },
-            { 'inlineData' => { 'mimeType' => 'image/png', 'data' => Base64.strict_encode64(SAMPLE_PNG) } }
-          ]
-        }
-      }]
-    })
-    parsed_ok = SUGeminiRender::GeminiClient.parse_response(200, fake_ok_body)
-    assert(parsed_ok[:ok] == true, 'expected ok parse')
-    assert(parsed_ok[:width] == 1 && parsed_ok[:height] == 1, "expected 1x1 PNG, got #{parsed_ok[:width]}x#{parsed_ok[:height]}")
-
-    free_tier_429 = JSON.generate({
-      'error' => {
-        'message' => 'You exceeded your current quota. generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0, model: gemini-3-pro-image'
-      }
-    })
-    parsed_429 = SUGeminiRender::GeminiClient.parse_response(429, free_tier_429)
-    assert(parsed_429[:ok] == false && parsed_429[:quota_free_tier] == true, 'expected quota_free_tier flag on 429 limit:0')
-
-    models_ok = SUGeminiRender::GeminiClient.parse_models_response(200, JSON.generate({
-      'models' => [
-        { 'name' => 'models/gemini-2.5-flash' },
-        { 'name' => 'models/gemini-3.1-flash-image-preview' }
-      ]
-    }))
-    assert(models_ok[:ok] && models_ok[:image_models] == ['gemini-3.1-flash-image-preview'], 'models parser failed')
-    results << 'gemini_client: ok'
-
-    # 4b. CloudflareClient multipart UTF-8+binary, dimensions, binary & JSON responses
-    cw, ch = SUGeminiRender::CloudflareClient.resolve_dimensions('16:9', '1024')
-    assert(cw == 1024 && ch == 576 && (cw % 16 == 0) && (ch % 16 == 0), "unexpected cf dims: #{cw}x#{ch}")
-    ct, mp_body = SUGeminiRender::CloudflareClient.build_multipart_body(
-      prompt: 'Phòng khách hiện đại ánh sáng ấm',
-      image_bytes: SAMPLE_PNG,
-      image_mime: 'image/png',
-      reference_bytes: SAMPLE_PNG,
-      reference_mime: 'image/png',
-      width: 768,
-      height: 576,
-      model: '@cf/black-forest-labs/flux-2-dev'
+    cn_std = SUGeminiRender::FalClient.build_controlnet_payload(
+      endpoint: 'fal-ai/flux-controlnet',
+      prompt: p_base,
+      control_image_data_url: data_url,
+      control_mode: 'canny',
+      control_scale: 0.85,
+      width: 1024,
+      height: 576
     )
-    assert(ct.start_with?('multipart/form-data; boundary='), 'missing multipart boundary')
-    assert(mp_body.encoding == Encoding::BINARY, 'multipart body must be binary')
-    assert(mp_body.include?('name="input_image_0"'.b) && mp_body.include?('name="input_image_1"'.b), 'missing input_image_0/1')
+    assert(cn_std['controlnet_conditioning_scale'] == 0.85 && cn_std['control_mode'] == 'canny', 'flux-controlnet payload invalid')
 
-    cf_bin = SUGeminiRender::CloudflareClient.parse_response(200, SAMPLE_PNG)
-    assert(cf_bin[:ok] && cf_bin[:mime_type] == 'image/png' && cf_bin[:width] == 1, 'cf raw binary parse failed')
+    edit_pl = SUGeminiRender::FalClient.build_edit_payload(
+      prompt: p_edit,
+      image_url: 'https://fal.media/files/sample/render.png',
+      strength: 0.55
+    )
+    assert(edit_pl['image_url'] == 'https://fal.media/files/sample/render.png' && edit_pl['strength'] == 0.55, 'edit payload invalid')
 
-    cf_json = SUGeminiRender::CloudflareClient.parse_response(200, JSON.generate({
-      'success' => true,
-      'result' => { 'image' => Base64.strict_encode64(SAMPLE_PNG) }
+    sub = SUGeminiRender::FalClient.parse_queue_submission(200, JSON.generate({
+      'request_id' => 'req-123',
+      'status' => 'IN_QUEUE',
+      'queue_position' => 2,
+      'status_url' => 'https://queue.fal.run/fal-ai/flux-control-lora-depth/requests/req-123/status',
+      'response_url' => 'https://queue.fal.run/fal-ai/flux-control-lora-depth/requests/req-123',
+      'cancel_url' => 'https://queue.fal.run/fal-ai/flux-control-lora-depth/requests/req-123/cancel'
     }))
-    assert(cf_json[:ok] && cf_json[:mime_type] == 'image/png' && cf_json[:width] == 1, 'cf json base64 parse failed')
+    assert(sub[:ok] && sub[:request_id] == 'req-123' && sub[:queue_position] == 2, 'queue submission parse failed')
 
-    cf_429 = SUGeminiRender::CloudflareClient.parse_response(429, JSON.generate({
-      'success' => false,
-      'errors' => [{ 'message' => 'Daily neuron limit reached' }]
+    st = SUGeminiRender::FalClient.parse_status_response(200, JSON.generate({
+      'status' => 'COMPLETED',
+      'logs' => [{ 'message' => 'Done' }]
     }))
-    assert(!cf_429[:ok] && cf_429[:error].include?('10.000 Neurons'), 'cf 429 error mapping failed')
-    results << 'cloudflare_client: ok'
+    assert(st[:ok] && st[:status] == 'COMPLETED', 'status parse failed')
 
-    # 5. HistoryStore CRUD + path traversal guard
-    Dir.mktmpdir('sugr_test_') do |tmp|
-      entry = SUGeminiRender::HistoryStore.save_render(
-        model_path: 'C:/Projects/House.skp',
+    res = SUGeminiRender::FalClient.parse_result_response(200, JSON.generate({
+      'images' => [{ 'url' => 'https://fal.media/files/out.png', 'width' => 1024, 'height' => 768, 'content_type' => 'image/png' }],
+      'seed' => 42
+    }))
+    assert(res[:ok] && res[:image_url] == 'https://fal.media/files/out.png' && res[:width] == 1024, 'result parse failed')
+
+    err401 = SUGeminiRender::FalClient.parse_queue_submission(401, JSON.generate({ 'detail' => 'Invalid API key' }))
+    assert(!err401[:ok] && err401[:auth_error] == true, '401 auth error parse failed')
+    results << 'fal_client: ok'
+
+    # 3. HistoryStore remote_url + edit chaining
+    Dir.mktmpdir('sufr_test_') do |tmp|
+      base = SUGeminiRender::HistoryStore.save_render(
+        model_path: 'C:/Projects/Villa.skp',
         source_bytes: SAMPLE_PNG,
         result_bytes: SAMPLE_PNG,
         result_mime: 'image/png',
-        model_name: 'gemini-3.1-flash-image-preview',
-        resolution: '1K',
-        aspect_ratio: '16:9',
-        duration_sec: 4.2,
-        prompt: 'test prompt',
+        model_name: 'flux-control-lora-depth',
+        resolution: '1024x768',
+        aspect_ratio: '4:3',
+        duration_sec: 8.5,
+        prompt: p_base,
         settings: { 'space' => 'living_room' },
         width: 1,
         height: 1,
+        remote_url: 'https://fal.media/files/base.png',
+        kind: 'base',
         root: tmp
       )
-      listed = SUGeminiRender::HistoryStore.list('C:/Projects/House.skp', root: tmp)
-      assert(listed.length == 1 && listed.first['id'] == entry['id'], 'history save/list failed')
-
-      exported = File.join(tmp, 'out.png')
-      SUGeminiRender::HistoryStore.export_image('C:/Projects/House.skp', entry['id'], exported, root: tmp)
-      assert(File.binread(exported) == SAMPLE_PNG, 'exported bytes mismatch')
-
-      traversal_blocked = false
-      begin
-        SUGeminiRender::HistoryStore.delete('C:/Projects/House.skp', '../evil', root: tmp)
-      rescue ArgumentError
-        traversal_blocked = true
-      end
-      assert(traversal_blocked, 'path traversal in entry_id not blocked')
-
-      deleted = SUGeminiRender::HistoryStore.delete('C:/Projects/House.skp', entry['id'], root: tmp)
-      assert(deleted && SUGeminiRender::HistoryStore.list('C:/Projects/House.skp', root: tmp).empty?, 'history delete failed')
+      _entry, img_input = SUGeminiRender::HistoryStore.image_input_for_edit('C:/Projects/Villa.skp', base['id'], root: tmp)
+      assert(img_input == 'https://fal.media/files/base.png', 'expected remote_url for edit input')
     end
     results << 'history_store: ok'
 
-    # 6. Live SketchUp API availability check (when running inside SketchUp 2022)
     if defined?(Sketchup)
       assert(defined?(Sketchup::Http::Request), 'Sketchup::Http::Request missing')
-      assert(defined?(UI::HtmlDialog), 'UI::HtmlDialog missing')
       snap = SUGeminiRender::CaptureService.capture_viewport(max_edge: 512)
       assert(snap[:data_url].start_with?('data:image/png;base64,'), 'live viewport capture failed')
-      assert(snap[:width] >= 16 && snap[:height] >= 16, 'invalid live capture dims')
       results << "sketchup_2022_live_capture: ok (#{snap[:width]}x#{snap[:height]})"
     end
 

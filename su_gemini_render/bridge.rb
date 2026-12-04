@@ -6,14 +6,12 @@ module SUGeminiRender
   class Bridge
     def initialize(dialog)
       @dialog = dialog
-      @gemini = GeminiClient.new
-      @cloudflare = CloudflareClient.new
+      @fal = FalClient.new
       register_callbacks
     end
 
     def cleanup
-      @gemini.cancel
-      @cloudflare.cancel
+      @fal.cancel
     end
 
     private
@@ -24,6 +22,7 @@ module SUGeminiRender
       @dialog.add_action_callback('save_settings') { |_ctx, raw| handle_save_settings(raw) }
       @dialog.add_action_callback('test_connection') { |_ctx, raw| handle_test_connection(raw) }
       @dialog.add_action_callback('start_render') { |_ctx, raw| handle_start_render(raw) }
+      @dialog.add_action_callback('chat_edit') { |_ctx, raw| handle_chat_edit(raw) }
       @dialog.add_action_callback('cancel_render') { |_ctx| handle_cancel_render }
       @dialog.add_action_callback('load_history') { |_ctx| handle_load_history }
       @dialog.add_action_callback('delete_history') { |_ctx, id| handle_delete_history(id) }
@@ -37,7 +36,7 @@ module SUGeminiRender
       js = "window.SUGR && window.SUGR.dispatch(#{JSON.generate(event)}, #{JSON.generate(payload)});"
       @dialog.execute_script(js)
     rescue StandardError => e
-      warn "[SUGeminiRender] dispatch error: #{e.message}"
+      warn "[SUFluxRender] dispatch error: #{e.message}"
     end
 
     def current_model_info
@@ -74,18 +73,15 @@ module SUGeminiRender
 
     def handle_save_settings(raw)
       data = JSON.parse(raw.to_s)
-      if data['api_key'].to_s.strip.empty? && data['keep_existing_key']
-        data.delete('api_key')
-      end
-      if data['cf_api_token'].to_s.strip.empty? && data['keep_existing_cf_token']
-        data.delete('cf_api_token')
+      if data['fal_api_key'].to_s.strip.empty? && data['keep_existing_key']
+        data.delete('fal_api_key')
       end
 
-      base_url = data['api_base_url'].to_s.strip
-      GeminiClient.normalize_base_url(base_url) unless base_url.empty?
+      custom_ep = data['custom_controlnet_endpoint'].to_s.strip
+      FalClient.queue_url(custom_ep) unless custom_ep.empty?
 
-      cf_acct = data['cf_account_id'].to_s.strip
-      CloudflareClient.validate_account_id!(cf_acct) unless cf_acct.empty?
+      edit_ep = data['edit_endpoint'].to_s.strip
+      FalClient.queue_url(edit_ep) unless edit_ep.empty?
 
       Config.save(data)
       dispatch('settings_saved', { ok: true, config: Config.public_state })
@@ -96,237 +92,197 @@ module SUGeminiRender
     def handle_test_connection(raw)
       data = JSON.parse(raw.to_s)
       cfg = Config.load
-      provider = data['provider'].to_s.strip
-      provider = Config.effective_provider(cfg) if provider.empty?
+      key = data['fal_api_key'].to_s.strip
+      key = cfg['fal_api_key'].to_s.strip if key.empty?
 
-      if provider == 'cloudflare'
-        acct = data['cf_account_id'].to_s.strip
-        acct = cfg['cf_account_id'].to_s.strip if acct.empty?
-        token = data['cf_api_token'].to_s.strip
-        token = cfg['cf_api_token'].to_s.strip if token.empty?
-        @cloudflare.check_connection_async(account_id: acct, api_token: token) do |res|
-          dispatch('connection_checked', res.merge(provider: 'cloudflare'))
-        end
-      else
-        key = data['api_key'].to_s.strip
-        key = cfg['api_key'].to_s.strip if key.empty?
-        base_url = data['api_base_url'].to_s.strip
-        base_url = Config.effective_api_base(cfg) if base_url.empty?
-        @gemini.check_connection_async(api_key: key, base_url: base_url) do |res|
-          dispatch('connection_checked', res.merge(provider: 'gemini'))
-        end
+      @fal.check_connection_async(api_key: key) do |res|
+        dispatch('connection_checked', res)
       end
     rescue StandardError => e
       dispatch('connection_checked', { ok: false, error: e.message })
     end
 
+    # Step 1: Base Render using Fal.ai Flux + ControlNet (Depth/Canny)
     def handle_start_render(raw)
       payload = JSON.parse(raw.to_s)
       cfg = Config.load
-      provider = payload['provider'].to_s.strip
-      provider = Config.effective_provider(cfg) unless %w[cloudflare gemini].include?(provider)
+      api_key = cfg['fal_api_key'].to_s.strip
+      if api_key.empty?
+        dispatch('render_finished', {
+          ok: false,
+          need_api_key: true,
+          error: 'Chưa cấu hình FAL_API_KEY. Mở Cài đặt API để nhập key Fal.ai trước khi render.'
+        })
+        return
+      end
+
+      image_data_url = payload['image_data_url'].to_s
+      _mime, _b64, source_bytes = FalClient.extract_base64_bytes(image_data_url)
 
       settings = payload['settings'].is_a?(Hash) ? payload['settings'].dup : {}
       aspect_ratio = payload['aspect_ratio'].to_s.strip
       aspect_ratio = 'original' if aspect_ratio.empty?
 
-      image_data_url = payload['image_data_url'].to_s
-      mime, clean_b64, source_bytes = GeminiClient.extract_base64_bytes(image_data_url)
+      mode = payload['controlnet_mode'].to_s.strip
+      mode = cfg['controlnet_mode'] || Config::DEFAULT_CONTROLNET_MODE if mode.empty?
+      endpoint = Config.endpoint_for_mode(mode, cfg)
+      control_scale = payload['control_scale'] ? payload['control_scale'].to_f : cfg['control_scale'].to_f
+      control_scale = 0.85 if control_scale <= 0
 
-      ref_b64 = nil
-      ref_mime = nil
-      ref_bytes = nil
+      resolution = payload['resolution'].to_s.strip
+      resolution = cfg['resolution'] || Config::DEFAULT_RESOLUTION if resolution.empty?
+      out_w, out_h = FalClient.resolve_dimensions(
+        aspect_ratio,
+        resolution,
+        source_width: payload['source_width'],
+        source_height: payload['source_height']
+      )
+
+      # Apply preset architectural lighting/mood guidance into prompt if chosen
       ref_payload = payload['style_reference']
-      if ref_payload.is_a?(Hash)
-        ref_mode = ref_payload['mode'].to_s
-        if ref_mode == 'preset' && !ref_payload['preset_id'].to_s.empty?
-          loaded = PresetCatalog.load_image_data(ref_payload['preset_id'])
-          ref_b64 = loaded[:base64]
-          ref_mime = loaded[:mime_type]
-          ref_bytes = Base64.decode64(ref_b64).b
-          settings['has_style_reference'] = true
-          settings['style_reference_hint'] = loaded[:preset][:hint]
-          settings['style_reference_preset_id'] = loaded[:preset][:id]
-        elsif ref_mode == 'upload' && !ref_payload['data_url'].to_s.empty?
-          r_mime, r_b64, r_bytes = GeminiClient.extract_base64_bytes(
-            ref_payload['data_url'],
-            max_bytes: GeminiClient::MAX_REFERENCE_BYTES
-          )
-          ref_b64 = r_b64
-          ref_mime = r_mime
-          ref_bytes = r_bytes
-          settings['has_style_reference'] = true
-          settings['style_reference_name'] = ref_payload['name'].to_s[0, 80]
+      if ref_payload.is_a?(Hash) && ref_payload['mode'].to_s == 'preset'
+        preset = PresetCatalog.find(ref_payload['preset_id'])
+        if preset
+          settings['style_reference_preset_id'] = preset[:id]
+          settings['style_reference_hint'] = preset[:hint]
+          settings['custom_prompt'] = [settings['custom_prompt'].to_s.strip, preset[:hint]].reject(&:empty?).join('. ')
         end
       end
 
+      compiled_prompt = PromptBuilder.build(settings)
       model_path = current_model_info[:path]
+      steps = cfg['num_inference_steps'].to_i
+      steps = 28 if steps < 10
+      guidance = cfg['guidance_scale'].to_f
+      guidance = 3.5 if guidance <= 0
+      timeout_sec = cfg['queue_timeout_sec'].to_i
+      timeout_sec = FalClient::DEFAULT_TIMEOUT_SEC if timeout_sec < 30
 
-      if provider == 'cloudflare'
-        start_cloudflare_render(
-          cfg: cfg,
-          payload: payload,
-          settings: settings,
-          aspect_ratio: aspect_ratio,
+      dispatch('render_started', {
+        kind: 'base',
+        endpoint: endpoint,
+        resolution: "#{out_w}×#{out_h}",
+        aspect_ratio: aspect_ratio,
+        prompt: compiled_prompt
+      })
+
+      @fal.render_controlnet_async(
+        api_key: api_key,
+        endpoint: endpoint,
+        prompt: compiled_prompt,
+        control_image_data_url: image_data_url,
+        control_mode: mode == 'canny' ? 'canny' : 'depth',
+        control_scale: control_scale,
+        width: out_w,
+        height: out_h,
+        steps: steps,
+        guidance_scale: guidance,
+        timeout_sec: timeout_sec,
+        on_progress: proc { |prog| dispatch('render_progress', prog) }
+      ) do |res|
+        handle_render_result(
+          res: res,
+          kind: 'base',
+          parent_id: nil,
+          edit_instruction: '',
+          model_path: model_path,
           source_bytes: source_bytes,
-          ref_bytes: ref_bytes,
-          ref_mime: ref_mime,
-          model_path: model_path
-        )
-      else
-        start_gemini_render(
-          cfg: cfg,
-          payload: payload,
-          settings: settings,
+          model_name: endpoint.sub(%r{\Afal-ai/}, ''),
+          resolution: "#{out_w}×#{out_h}",
           aspect_ratio: aspect_ratio,
-          mime: mime,
-          clean_b64: clean_b64,
-          source_bytes: source_bytes,
-          ref_b64: ref_b64,
-          ref_mime: ref_mime,
-          model_path: model_path
+          compiled_prompt: compiled_prompt,
+          settings: settings.merge('controlnet_mode' => mode, 'control_scale' => control_scale)
         )
       end
     rescue StandardError => e
       dispatch('render_finished', { ok: false, error: e.message })
     end
 
-    def start_cloudflare_render(cfg:, payload:, settings:, aspect_ratio:, source_bytes:,
-                                ref_bytes:, ref_mime:, model_path:)
-      acct = cfg['cf_account_id'].to_s.strip
-      token = cfg['cf_api_token'].to_s.strip
-      if acct.empty? || token.empty?
-        dispatch('render_finished', {
-          ok: false,
-          need_api_key: true,
-          error: 'Chưa cấu hình Cloudflare Account ID / API Token. Mở Cài đặt API để nhập (miễn phí, không cần thẻ).'
-        })
-        return
-      end
-
-      model_name = payload['model'].to_s.strip
-      model_name = Config.effective_cf_model(cfg) if model_name.empty?
-      resolution = payload['resolution'].to_s.strip
-      resolution = cfg['cf_resolution'] || Config::DEFAULT_CF_RESOLUTION if resolution.empty?
-
-      # Use the <=512px scaled input if provided by JS canvas; fallback to source_bytes
-      cf_input_url = payload['cf_input_data_url'].to_s
-      if !cf_input_url.empty?
-        cf_mime, _b64, cf_bytes = GeminiClient.extract_base64_bytes(cf_input_url, max_bytes: CloudflareClient::MAX_INPUT_BYTES)
-      else
-        cf_mime = 'image/png'
-        cf_bytes = source_bytes
-      end
-
-      cf_ref_url = payload['cf_ref_data_url'].to_s
-      if !cf_ref_url.empty?
-        cf_ref_mime, _rb64, cf_ref_bytes = GeminiClient.extract_base64_bytes(cf_ref_url, max_bytes: CloudflareClient::MAX_INPUT_BYTES)
-      else
-        cf_ref_mime = ref_mime
-        cf_ref_bytes = ref_bytes
-      end
-
-      src_w = payload['source_width'].to_i
-      src_h = payload['source_height'].to_i
-      out_w, out_h = CloudflareClient.resolve_dimensions(aspect_ratio, resolution, source_width: src_w, source_height: src_h)
-
-      settings['image_numbering'] = 'zero_based'
-      compiled_prompt = PromptBuilder.build(settings)
-
-      dispatch('render_started', {
-        provider: 'cloudflare',
-        model: model_name,
-        resolution: "#{out_w}x#{out_h}",
-        aspect_ratio: aspect_ratio,
-        prompt: compiled_prompt
-      })
-
-      @cloudflare.render_async(
-        account_id: acct,
-        api_token: token,
-        model: model_name,
-        prompt: compiled_prompt,
-        image_bytes: cf_bytes,
-        image_mime: cf_mime,
-        reference_bytes: cf_ref_bytes,
-        reference_mime: cf_ref_mime,
-        width: out_w,
-        height: out_h
-      ) do |res|
-        handle_render_callback(
-          res: res,
-          model_path: model_path,
-          source_bytes: source_bytes,
-          model_name: model_name.sub(%r{\A@cf/black-forest-labs/}, ''),
-          resolution: "#{out_w}×#{out_h}",
-          aspect_ratio: aspect_ratio,
-          compiled_prompt: compiled_prompt,
-          settings: settings
-        )
-      end
-    end
-
-    def start_gemini_render(cfg:, payload:, settings:, aspect_ratio:, mime:, clean_b64:,
-                            source_bytes:, ref_b64:, ref_mime:, model_path:)
-      api_key = cfg['api_key'].to_s.strip
+    # Step 2: Chat-to-Edit using fal-ai/flux/dev/image-to-image on the previously rendered image
+    def handle_chat_edit(raw)
+      payload = JSON.parse(raw.to_s)
+      cfg = Config.load
+      api_key = cfg['fal_api_key'].to_s.strip
       if api_key.empty?
         dispatch('render_finished', {
           ok: false,
           need_api_key: true,
-          error: 'Chưa có Google Gemini API Key. Mở Cài đặt để nhập key hoặc chuyển sang Cloudflare Workers AI miễn phí.'
+          error: 'Chưa cấu hình FAL_API_KEY. Mở Cài đặt API để nhập key Fal.ai trước khi sửa ảnh.'
         })
         return
       end
 
-      model_name = payload['model'].to_s.strip
-      model_name = Config.effective_model(cfg) if model_name.empty?
-      resolution = payload['resolution'].to_s.strip
-      resolution = cfg['resolution'] || Config::DEFAULT_RESOLUTION if resolution.empty?
-      base_url = Config.effective_api_base(cfg)
+      model_path = current_model_info[:path]
+      source_entry_id = payload['entry_id'].to_s.strip
+      instruction = payload['instruction'].to_s.strip
+      strength = payload['strength'] ? payload['strength'].to_f : cfg['edit_strength'].to_f
+      strength = 0.55 if strength <= 0
 
-      compiled_prompt = PromptBuilder.build(settings)
+      base_entry, input_image_url = HistoryStore.image_input_for_edit(model_path, source_entry_id)
+      preserved_settings = base_entry['settings'].is_a?(Hash) ? base_entry['settings'].dup : {}
+      edit_prompt = PromptBuilder.build_chat_edit(
+        edit_instruction: instruction,
+        base_settings: preserved_settings
+      )
+
+      # Keep previous rendered image as the "Before" source for crisp Before/After comparison of the edit
+      prev_bytes = if base_entry['result_path'] && File.exist?(base_entry['result_path'])
+                     File.binread(base_entry['result_path'])
+                   end
+
+      endpoint = Config.effective_edit_endpoint(cfg)
+      steps = [cfg['num_inference_steps'].to_i, 30].max
+      guidance = cfg['guidance_scale'].to_f
+      guidance = 3.5 if guidance <= 0
+      timeout_sec = cfg['queue_timeout_sec'].to_i
+      timeout_sec = FalClient::DEFAULT_TIMEOUT_SEC if timeout_sec < 30
 
       dispatch('render_started', {
-        provider: 'gemini',
-        model: model_name,
-        resolution: resolution,
-        aspect_ratio: aspect_ratio,
-        prompt: compiled_prompt
+        kind: 'edit',
+        endpoint: endpoint,
+        instruction: instruction,
+        resolution: base_entry['resolution'],
+        prompt: edit_prompt
       })
 
-      @gemini.render_async(
+      @fal.edit_image_async(
         api_key: api_key,
-        model: model_name,
-        prompt: compiled_prompt,
-        image_base64: clean_b64,
-        mime_type: mime,
-        aspect_ratio: aspect_ratio,
-        resolution: resolution,
-        reference_image_base64: ref_b64,
-        reference_mime_type: ref_mime,
-        base_url: base_url
+        endpoint: endpoint,
+        prompt: edit_prompt,
+        image_url: input_image_url,
+        strength: strength,
+        steps: steps,
+        guidance_scale: guidance,
+        timeout_sec: timeout_sec,
+        on_progress: proc { |prog| dispatch('render_progress', prog) }
       ) do |res|
-        handle_render_callback(
+        handle_render_result(
           res: res,
+          kind: 'edit',
+          parent_id: base_entry['id'],
+          edit_instruction: instruction,
           model_path: model_path,
-          source_bytes: source_bytes,
-          model_name: model_name,
-          resolution: resolution,
-          aspect_ratio: aspect_ratio,
-          compiled_prompt: compiled_prompt,
-          settings: settings
+          source_bytes: prev_bytes,
+          model_name: endpoint.sub(%r{\Afal-ai/}, ''),
+          resolution: base_entry['resolution'].to_s,
+          aspect_ratio: base_entry['aspect_ratio'].to_s,
+          compiled_prompt: edit_prompt,
+          settings: preserved_settings.merge('edit_strength' => strength)
         )
       end
+    rescue StandardError => e
+      dispatch('render_finished', { ok: false, error: e.message })
     end
 
-    def handle_render_callback(res:, model_path:, source_bytes:, model_name:, resolution:,
-                               aspect_ratio:, compiled_prompt:, settings:)
+    def handle_render_result(res:, kind:, parent_id:, edit_instruction:, model_path:,
+                             source_bytes:, model_name:, resolution:, aspect_ratio:,
+                             compiled_prompt:, settings:)
       if res[:ok]
         entry = HistoryStore.save_render(
           model_path: model_path,
           source_bytes: source_bytes,
           result_bytes: res[:image_bytes],
-          result_mime: res[:mime_type],
+          result_mime: res[:mime_type] || 'image/png',
           model_name: model_name,
           resolution: resolution,
           aspect_ratio: aspect_ratio,
@@ -335,27 +291,32 @@ module SUGeminiRender
           settings: settings,
           width: res[:width],
           height: res[:height],
-          note: res[:note]
+          remote_url: res[:remote_url],
+          kind: kind,
+          parent_id: parent_id,
+          edit_instruction: edit_instruction
         )
         dispatch('render_finished', {
           ok: true,
+          kind: kind,
           entry: entry,
           history: HistoryStore.list(model_path)
         })
       else
         dispatch('render_finished', {
           ok: false,
+          kind: kind,
           cancelled: res[:cancelled] == true,
-          quota_free_tier: res[:quota_free_tier] == true,
+          timeout: res[:timeout] == true,
+          need_api_key: res[:auth_error] == true,
           error: res[:error] || 'Render thất bại.'
         })
       end
     end
 
     def handle_cancel_render
-      @gemini.cancel
-      @cloudflare.cancel
-      dispatch('render_finished', { ok: false, cancelled: true, error: 'Đã hủy tiến trình render.' })
+      @fal.cancel
+      dispatch('render_finished', { ok: false, cancelled: true, error: 'Đã hủy tiến trình render trên Fal.ai.' })
     end
 
     def handle_load_history
@@ -388,7 +349,7 @@ module SUGeminiRender
 
       ext = HistoryStore.ext_for_mime(entry['mime_type'])
       default_dir = model_path.empty? ? File.expand_path('~/Desktop') : File.dirname(model_path)
-      default_name = "render_#{entry['id']}.#{ext}"
+      default_name = "flux_render_#{entry['id']}.#{ext}"
       dest = UI.savepanel('Lưu ảnh render', default_dir, default_name)
       if dest.nil? || dest.to_s.strip.empty?
         dispatch('image_saved', { ok: false, cancelled: true })

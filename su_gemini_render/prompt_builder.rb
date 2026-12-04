@@ -173,6 +173,31 @@ module SUGeminiRender
       lines.join("\n")
     end
 
+    # Combines base architectural context with a focused Chat-to-Edit instruction so
+    # fal-ai/flux/dev/image-to-image updates only what the user asked while preserving layout.
+    def build_chat_edit(edit_instruction:, base_settings: {})
+      instruction = edit_instruction.to_s.strip
+      raise ArgumentError, 'Hãy nhập yêu cầu chỉnh sửa ảnh.' if instruction.empty?
+      raise ArgumentError, "Yêu cầu chỉnh sửa vượt quá #{MAX_PROMPT_LENGTH} ký tự." if instruction.length > MAX_PROMPT_LENGTH
+
+      opts = stringify_keys(base_settings)
+      space = SPACES.fetch(opts['space'].to_s, SPACES['auto'])
+      style = INTERIOR_STYLES[opts['interior_style'].to_s]
+      light = LIGHTINGS[opts['lighting'].to_s]
+
+      context_parts = [space]
+      context_parts << style if style
+      context_parts << light if light
+
+      lines = [
+        "Edit this photorealistic architectural photograph of #{context_parts.join(', ')}.",
+        "Requested edit: #{instruction}.",
+        'Strictly preserve the exact camera angle, perspective, room layout, architectural geometry, windows, doors, and all untouched furniture and lighting.',
+        'Maintain natural photorealistic PBR materials, coherent shadows, and clean photography with no watermarks or artifacts.'
+      ]
+      lines.join("\n")
+    end
+
     def build_interior_lines(opts, lines)
       style = INTERIOR_STYLES[opts['interior_style'].to_s]
       photo = PHOTO_STYLES[opts['photo_style'].to_s] || PHOTO_STYLES['auto']

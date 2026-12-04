@@ -5,8 +5,7 @@ require_relative 'config'
 require_relative 'preset_catalog'
 require_relative 'prompt_builder'
 require_relative 'capture_service'
-require_relative 'gemini_client'
-require_relative 'cloudflare_client'
+require_relative 'fal_client'
 require_relative 'history_store'
 require_relative 'bridge'
 
@@ -27,13 +26,13 @@ module SUGeminiRender
 
     @dialog = UI::HtmlDialog.new(
       dialog_title: "#{EXTENSION_NAME} v#{EXTENSION_VERSION}",
-      preferences_key: 'com.custom.su_gemini_render.studio',
+      preferences_key: 'com.custom.su_flux_render.studio',
       scrollable: false,
       resizable: true,
-      width: 1220,
-      height: 800,
-      min_width: 920,
-      min_height: 640,
+      width: 1240,
+      height: 820,
+      min_width: 940,
+      min_height: 660,
       style: UI::HtmlDialog::STYLE_DIALOG
     )
     @bridge = Bridge.new(@dialog)
@@ -48,9 +47,9 @@ module SUGeminiRender
   end
 
   unless file_loaded?(__FILE__)
-    cmd = UI::Command.new('SU Gemini Render Studio') { SUGeminiRender.open_studio }
-    cmd.tooltip = 'Mở SU Gemini Render Studio'
-    cmd.status_bar_text = 'Render viewport SketchUp bằng Google Gemini API'
+    cmd = UI::Command.new('SU Flux Render Studio') { SUGeminiRender.open_studio }
+    cmd.tooltip = 'Mở SU Flux Render Studio (Fal.ai ControlNet)'
+    cmd.status_bar_text = 'Render viewport SketchUp với Fal.ai Flux ControlNet và Chat sửa ảnh'
 
     icon_small = File.join(PLUGIN_DIR, 'ui', 'icons', 'toolbar_16.svg')
     icon_large = File.join(PLUGIN_DIR, 'ui', 'icons', 'toolbar_24.svg')

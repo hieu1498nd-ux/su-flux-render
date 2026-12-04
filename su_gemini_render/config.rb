@@ -6,27 +6,36 @@ require 'fileutils'
 module SUGeminiRender
   module Config
     APP_DIR_NAME = 'SUGeminiRender'.freeze
-    DEFAULT_PROVIDER = 'cloudflare'.freeze
-    DEFAULT_MODEL = 'gemini-3.1-flash-image-preview'.freeze
-    DEFAULT_CF_MODEL = '@cf/black-forest-labs/flux-2-klein-4b'.freeze
-    DEFAULT_RESOLUTION = '1K'.freeze
-    DEFAULT_CF_RESOLUTION = '768'.freeze
-    DEFAULT_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models'.freeze
+    DEFAULT_CONTROLNET_MODE = 'depth'.freeze
+    DEFAULT_CONTROLNET_ENDPOINT = 'fal-ai/flux-control-lora-depth'.freeze
+    DEFAULT_EDIT_ENDPOINT = 'fal-ai/flux/dev/image-to-image'.freeze
+    DEFAULT_RESOLUTION = '1024'.freeze
 
-    AVAILABLE_MODELS = [
-      { id: 'gemini-3.1-flash-image-preview', label: 'Gemini 3.1 Flash Image (Nhanh)' },
-      { id: 'gemini-3-pro-image-preview', label: 'Gemini 3 Pro Image (Chất lượng cao)' },
-      { id: 'gemini-2.5-flash-image', label: 'Gemini 2.5 Flash Image (Dự phòng)' }
+    CONTROLNET_MODES = [
+      {
+        id: 'depth',
+        endpoint: 'fal-ai/flux-control-lora-depth',
+        label: 'Flux ControlNet Depth (Khuyên dùng · Giữ phối cảnh 3D & chiều sâu)'
+      },
+      {
+        id: 'canny',
+        endpoint: 'fal-ai/flux-control-lora-canny',
+        label: 'Flux ControlNet Canny (Khóa nét cứng kiến trúc 100%)'
+      },
+      {
+        id: 'flux_controlnet',
+        endpoint: 'fal-ai/flux-controlnet',
+        label: 'Flux ControlNet (fal-ai/flux-controlnet)'
+      }
     ].freeze
 
-    AVAILABLE_CF_MODELS = [
-      { id: '@cf/black-forest-labs/flux-2-klein-4b', label: 'FLUX.2 Klein 4B (Miễn phí · Nhanh nhất, tiết kiệm Neurons)' },
-      { id: '@cf/black-forest-labs/flux-2-klein-9b', label: 'FLUX.2 Klein 9B (Miễn phí · Cân bằng chất lượng)' },
-      { id: '@cf/black-forest-labs/flux-2-dev', label: 'FLUX.2 Dev (Miễn phí · Chi tiết cao, tốn Neurons hơn)' }
+    AVAILABLE_RESOLUTIONS = [
+      { id: '768', label: '768 px (Nhanh · Thử nghiệm)' },
+      { id: '1024', label: '1024 px (Chuẩn · Khuyên dùng)' },
+      { id: '1280', label: '1280 px (Chi tiết cao)' },
+      { id: '1536', label: '1536 px (Tối đa)' }
     ].freeze
 
-    AVAILABLE_RESOLUTIONS = %w[1K 2K 4K].freeze
-    AVAILABLE_CF_RESOLUTIONS = %w[768 1024].freeze
     ASPECT_RATIOS = %w[original 16:9 4:3 3:2 1:1 3:4 9:16].freeze
 
     module_function
@@ -56,16 +65,16 @@ module SUGeminiRender
 
     def load
       defaults = {
-        'provider' => DEFAULT_PROVIDER,
-        'api_key' => '',
-        'api_base_url' => '',
-        'model' => DEFAULT_MODEL,
-        'custom_model' => '',
+        'fal_api_key' => '',
+        'controlnet_mode' => DEFAULT_CONTROLNET_MODE,
+        'custom_controlnet_endpoint' => '',
+        'edit_endpoint' => DEFAULT_EDIT_ENDPOINT,
+        'control_scale' => 0.85,
+        'edit_strength' => 0.55,
+        'num_inference_steps' => 28,
+        'guidance_scale' => 3.5,
         'resolution' => DEFAULT_RESOLUTION,
-        'cf_account_id' => '',
-        'cf_api_token' => '',
-        'cf_model' => DEFAULT_CF_MODEL,
-        'cf_resolution' => DEFAULT_CF_RESOLUTION,
+        'queue_timeout_sec' => 180,
         'capture_max_edge' => 1400
       }
       return defaults unless File.exist?(config_path)
@@ -79,8 +88,9 @@ module SUGeminiRender
     def save(updates)
       current = load
       allowed_keys = %w[
-        provider api_key api_base_url model custom_model resolution
-        cf_account_id cf_api_token cf_model cf_resolution capture_max_edge
+        fal_api_key controlnet_mode custom_controlnet_endpoint edit_endpoint
+        control_scale edit_strength num_inference_steps guidance_scale
+        resolution queue_timeout_sec capture_max_edge
       ]
       updates.each do |k, v|
         key = k.to_s
@@ -88,34 +98,23 @@ module SUGeminiRender
 
         current[key] = v.is_a?(String) ? v.strip : v
       end
-      current['provider'] = DEFAULT_PROVIDER unless %w[cloudflare gemini].include?(current['provider'])
       tmp = "#{config_path}.tmp"
       File.write(tmp, JSON.pretty_generate(current), encoding: 'UTF-8')
       FileUtils.mv(tmp, config_path)
       current
     end
 
-    def effective_provider(cfg = load)
-      p = cfg['provider'].to_s
-      %w[cloudflare gemini].include?(p) ? p : DEFAULT_PROVIDER
-    end
-
-    def effective_model(cfg = load)
-      custom = cfg['custom_model'].to_s.strip
+    def endpoint_for_mode(mode, cfg = load)
+      custom = cfg['custom_controlnet_endpoint'].to_s.strip
       return custom unless custom.empty?
 
-      m = cfg['model'].to_s.strip
-      m.empty? ? DEFAULT_MODEL : m
+      entry = CONTROLNET_MODES.find { |m| m[:id] == mode.to_s }
+      entry ? entry[:endpoint] : DEFAULT_CONTROLNET_ENDPOINT
     end
 
-    def effective_cf_model(cfg = load)
-      m = cfg['cf_model'].to_s.strip
-      m.empty? ? DEFAULT_CF_MODEL : m
-    end
-
-    def effective_api_base(cfg = load)
-      custom = cfg['api_base_url'].to_s.strip.sub(%r{/+\z}, '')
-      custom.empty? ? DEFAULT_API_BASE : custom
+    def effective_edit_endpoint(cfg = load)
+      ep = cfg['edit_endpoint'].to_s.strip
+      ep.empty? ? DEFAULT_EDIT_ENDPOINT : ep
     end
 
     def mask_secret(val)
@@ -128,30 +127,25 @@ module SUGeminiRender
 
     def public_state
       cfg = load
-      key = cfg['api_key'].to_s
-      cf_acct = cfg['cf_account_id'].to_s
-      cf_tok = cfg['cf_api_token'].to_s
-      provider = effective_provider(cfg)
+      key = cfg['fal_api_key'].to_s
+      mode = cfg['controlnet_mode'].to_s
+      mode = DEFAULT_CONTROLNET_MODE unless CONTROLNET_MODES.any? { |m| m[:id] == mode }
       {
-        provider: provider,
-        has_api_key: !key.empty?,
-        api_key_masked: mask_secret(key),
-        api_base_url: cfg['api_base_url'].to_s,
-        model: cfg['model'],
-        custom_model: cfg['custom_model'],
-        effective_model: effective_model(cfg),
-        resolution: cfg['resolution'],
-        cf_account_id: cf_acct,
-        has_cf_token: !cf_tok.empty?,
-        cf_token_masked: mask_secret(cf_tok),
-        cf_ready: !cf_acct.empty? && !cf_tok.empty?,
-        cf_model: effective_cf_model(cfg),
-        cf_resolution: cfg['cf_resolution'] || DEFAULT_CF_RESOLUTION,
-        capture_max_edge: cfg['capture_max_edge'],
-        available_models: AVAILABLE_MODELS,
-        available_cf_models: AVAILABLE_CF_MODELS,
+        has_fal_key: !key.empty?,
+        fal_key_masked: mask_secret(key),
+        controlnet_mode: mode,
+        custom_controlnet_endpoint: cfg['custom_controlnet_endpoint'].to_s,
+        effective_controlnet_endpoint: endpoint_for_mode(mode, cfg),
+        edit_endpoint: effective_edit_endpoint(cfg),
+        control_scale: cfg['control_scale'].to_f,
+        edit_strength: cfg['edit_strength'].to_f,
+        num_inference_steps: cfg['num_inference_steps'].to_i,
+        guidance_scale: cfg['guidance_scale'].to_f,
+        resolution: cfg['resolution'].to_s,
+        queue_timeout_sec: cfg['queue_timeout_sec'].to_i,
+        capture_max_edge: cfg['capture_max_edge'].to_i,
+        controlnet_modes: CONTROLNET_MODES,
         available_resolutions: AVAILABLE_RESOLUTIONS,
-        available_cf_resolutions: AVAILABLE_CF_RESOLUTIONS,
         aspect_ratios: ASPECT_RATIOS
       }
     end

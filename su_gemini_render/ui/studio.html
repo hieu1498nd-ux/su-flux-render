@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SU Gemini Render Studio</title>
+  <title>SU Flux Render Studio (Fal.ai)</title>
   <link rel="stylesheet" href="studio.css">
 </head>
 <body>
@@ -14,7 +14,7 @@
         <path d="M6 16L10.5 11.5L13.5 14.5L17.5 10L19 12V17H6V16Z" fill="#E09132"/>
         <circle cx="9" cy="8.5" r="1.7" fill="#EDF0F5"/>
       </svg>
-      <span class="brand-title">SU Gemini Render</span>
+      <span class="brand-title">SU Flux Render</span>
       <span class="meta-sep" aria-hidden="true">/</span>
       <span id="model-title" class="model-name" title="File SketchUp đang mở">Đang kết nối SketchUp…</span>
     </div>
@@ -31,7 +31,7 @@
           <circle cx="12" cy="12" r="3"/>
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
         </svg>
-        <span id="settings-label">Cài đặt API</span>
+        <span id="settings-label">FAL API Key</span>
       </button>
     </div>
   </header>
@@ -62,8 +62,7 @@
       <div id="alert-banner" class="alert-banner hidden" role="status" aria-live="polite">
         <span id="alert-text"></span>
         <div class="alert-actions">
-          <button type="button" id="btn-alert-billing" class="btn btn-small hidden">Mở AI Studio Billing</button>
-          <button type="button" id="btn-alert-settings" class="btn btn-small hidden">Cài đặt API</button>
+          <button type="button" id="btn-alert-settings" class="btn btn-small hidden">Nhập FAL_API_KEY</button>
           <button type="button" id="btn-alert-close" class="btn btn-ghost btn-small" aria-label="Đóng thông báo">Đóng</button>
         </div>
       </div>
@@ -71,7 +70,7 @@
       <div class="stage-canvas" id="stage-canvas">
         <div id="empty-stage" class="empty-stage">
           <p class="empty-title">Chưa chụp viewport SketchUp</p>
-          <p class="empty-desc">Nhấn "Chụp lại Viewport" để lấy khung hình hiện tại từ SketchUp 2022.</p>
+          <p class="empty-desc">Nhấn "Chụp lại Viewport" để lấy ảnh phối cảnh làm ControlNet cho Fal.ai Flux.</p>
         </div>
 
         <!-- Viewport + Crop frame -->
@@ -86,7 +85,7 @@
 
         <!-- Single Result viewer -->
         <div id="result-wrap" class="image-wrap hidden">
-          <img id="result-img" alt="Ảnh render từ Gemini">
+          <img id="result-img" alt="Ảnh render từ Fal.ai Flux">
         </div>
 
         <!-- Before / After Compare viewer -->
@@ -105,17 +104,17 @@
               </svg>
             </div>
           </div>
-          <span id="compare-label-left" class="compare-tag compare-tag-left">Ảnh gốc SketchUp</span>
+          <span id="compare-label-left" class="compare-tag compare-tag-left">Ảnh trước</span>
           <span id="compare-label-right" class="compare-tag compare-tag-right">Ảnh Render AI</span>
-          <input id="compare-range" class="compare-range" type="range" min="0" max="100" value="50" aria-label="Kéo để so sánh ảnh gốc và ảnh render">
+          <input id="compare-range" class="compare-range" type="range" min="0" max="100" value="50" aria-label="Kéo để so sánh hai ảnh">
         </div>
 
-        <!-- Active rendering overlay -->
+        <!-- Active rendering / queue polling overlay -->
         <div id="render-overlay" class="render-overlay hidden" role="status" aria-live="polite">
           <div class="render-overlay-box">
             <div class="spinner" aria-hidden="true"></div>
             <div class="render-overlay-copy">
-              <p id="render-status-title" class="render-status-title">Đang render bằng Gemini…</p>
+              <p id="render-status-title" class="render-status-title">Đang gửi lên hàng đợi Fal.ai…</p>
               <p id="render-status-sub" class="render-status-sub">0.0s · SketchUp vẫn thao tác bình thường</p>
             </div>
             <button type="button" id="btn-cancel-render" class="btn btn-secondary btn-small">Hủy</button>
@@ -123,9 +122,24 @@
         </div>
       </div>
 
+      <!-- Chat-to-Edit Bar (Step 2: Iterative Edit on active rendered image) -->
+      <section id="chat-edit-bar" class="chat-edit-bar hidden" aria-label="Chat sửa ảnh trên kết quả đang xem">
+        <div class="chat-edit-head">
+          <span id="chat-edit-context" class="chat-edit-context">Chat sửa ảnh (bảo lưu bố cục &amp; thông số gốc)</span>
+          <label class="chat-strength-wrap" for="chat-strength">
+            <span>Mức biến đổi: <strong id="chat-strength-val">55%</strong></span>
+            <input type="range" id="chat-strength" min="25" max="85" step="5" value="55">
+          </label>
+        </div>
+        <form id="chat-edit-form" class="chat-edit-form">
+          <input type="text" id="chat-edit-input" aria-label="Lệnh chat sửa ảnh" maxlength="2000" placeholder="Nhập lệnh sửa đè lên ảnh này… Ví dụ: đổi tường thành lam gỗ sồi, bật đèn hắt trần ấm 3000K">
+          <button type="submit" id="btn-chat-edit" class="btn btn-primary">Sửa ảnh (Img2Img)</button>
+        </form>
+      </section>
+
       <section class="history-bar" aria-label="Lịch sử render của file hiện tại">
         <div class="history-header">
-          <span class="history-title">Lịch sử render</span>
+          <span class="history-title">Lịch sử render &amp; chỉnh sửa</span>
           <span id="history-count" class="history-count">0 ảnh</span>
         </div>
         <div id="history-list" class="history-list">
@@ -134,10 +148,10 @@
       </section>
     </section>
 
-    <aside class="inspector" aria-label="Bảng thông số render">
+    <aside class="inspector" aria-label="Bảng thông số Base Render">
       <div class="inspector-scroll">
         <div class="inspector-head">
-          <h2>Thiết lập render</h2>
+          <h2>Base Render (ControlNet)</h2>
           <button type="button" id="btn-reset" class="btn btn-ghost btn-small">Mặc định</button>
         </div>
 
@@ -157,7 +171,7 @@
           </div>
 
           <div class="field">
-            <span class="field-label">Mức độ can thiệp</span>
+            <span class="field-label">Mức độ can thiệp prompt</span>
             <div class="segmented" role="radiogroup" aria-label="Mức độ can thiệp">
               <button type="button" class="seg-btn active" data-intervention="strict" aria-pressed="true">Giữ tối đa</button>
               <button type="button" class="seg-btn" data-intervention="balanced" aria-pressed="false">Cân bằng</button>
@@ -321,7 +335,7 @@
               </select>
             </div>
           </div>
-          <p class="helper-note">Luôn giữ nguyên hình khối công trình, số tầng, tỉ lệ mặt đứng, cửa đi/cửa sổ và ban công.</p>
+          <p class="helper-note">ControlNet giữ nguyên hình khối công trình, số tầng, tỉ lệ mặt đứng, cửa đi/cửa sổ và ban công.</p>
         </section>
 
         <!-- Material & Lock options -->
@@ -343,40 +357,13 @@
           </details>
         </section>
 
-        <!-- Style & Context Reference -->
-        <section class="group" aria-label="Bối cảnh và ảnh tham chiếu mẫu">
+        <!-- Built-in Context Presets -->
+        <section class="group" aria-label="Bối cảnh gợi ý theo ảnh mẫu">
           <div class="label-row">
-            <span class="field-label">Bối cảnh / Ảnh tham chiếu mẫu</span>
-            <button type="button" id="btn-clear-ref" class="link-btn hidden">Bỏ tham chiếu</button>
+            <span class="field-label">Bối cảnh gợi ý (Preset)</span>
+            <button type="button" id="btn-clear-ref" class="link-btn hidden">Bỏ chọn</button>
           </div>
-
-          <div id="active-ref-bar" class="active-ref-bar hidden">
-            <img id="active-ref-thumb" alt="Ảnh tham chiếu đang chọn">
-            <div class="active-ref-copy">
-              <strong id="active-ref-title"></strong>
-              <span>Chỉ lấy ánh sáng, tông màu &amp; bối cảnh; giữ nguyên hình khối SketchUp.</span>
-            </div>
-          </div>
-
-          <div class="segmented segmented-2" role="tablist" aria-label="Nguồn ảnh tham chiếu">
-            <button type="button" role="tab" id="ref-tab-presets" class="seg-btn active" aria-selected="true">Thư viện mẫu</button>
-            <button type="button" role="tab" id="ref-tab-upload" class="seg-btn" aria-selected="false">Tải ảnh lên</button>
-          </div>
-
           <div id="ref-panel-presets" class="preset-grid" aria-label="Thư viện ảnh bối cảnh mẫu"></div>
-
-          <div id="ref-panel-upload" class="upload-panel hidden">
-            <input type="file" id="ref-file-input" class="sr-only" accept="image/png,image/jpeg,image/webp">
-            <label for="ref-file-input" id="ref-dropzone" class="upload-dropzone">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                <polyline points="17 8 12 3 7 8"/>
-                <line x1="12" y1="3" x2="12" y2="15"/>
-              </svg>
-              <span class="upload-title">Chọn ảnh tham chiếu từ máy</span>
-              <span class="upload-sub">PNG, JPG hoặc WebP · tối đa 5 MB</span>
-            </label>
-          </div>
         </section>
 
         <!-- Custom Prompt -->
@@ -386,23 +373,25 @@
               <label for="opt-prompt">Yêu cầu bổ sung (tùy chọn)</label>
               <span id="prompt-count" class="char-count">0 / 2000</span>
             </div>
-            <textarea id="opt-prompt" rows="3" maxlength="2000" placeholder="Ví dụ: Đổi sàn sang gỗ sồi sáng, bật đèn hắt tủ bếp ấm 3000K, không khí sáng tự nhiên…"></textarea>
+            <textarea id="opt-prompt" rows="3" maxlength="2000" placeholder="Ví dụ: Sàn gỗ sồi sáng, tường sơn hiệu ứng bê tông mịn, ánh sáng tự nhiên ban ngày…"></textarea>
           </div>
         </section>
 
-        <!-- Output settings -->
+        <!-- ControlNet & Output settings -->
         <section class="group">
           <div class="field">
-            <label for="opt-provider">Nhà cung cấp AI</label>
-            <select id="opt-provider">
-              <option value="cloudflare">Cloudflare Workers AI (Miễn phí · FLUX.2)</option>
-              <option value="gemini">Google Gemini API (Cần Billing)</option>
-            </select>
+            <label for="opt-controlnet">Model Fal.ai ControlNet</label>
+            <select id="opt-controlnet"></select>
           </div>
+
           <div class="field">
-            <label for="opt-model">Model AI</label>
-            <select id="opt-model"></select>
+            <div class="label-row">
+              <label for="opt-control-scale">Độ bám phối cảnh (ControlNet Scale)</label>
+              <span id="control-scale-val" class="char-count">0.85</span>
+            </div>
+            <input type="range" id="opt-control-scale" min="0.4" max="1.2" step="0.05" value="0.85">
           </div>
+
           <div class="field-grid">
             <div class="field">
               <label for="opt-resolution">Độ phân giải</label>
@@ -425,7 +414,7 @@
       </div>
 
       <footer class="inspector-footer">
-        <button type="button" id="btn-render" class="btn btn-primary btn-block">Tạo ảnh Render</button>
+        <button type="button" id="btn-render" class="btn btn-primary btn-block">Render Base (Flux ControlNet)</button>
       </footer>
     </aside>
   </main>
@@ -434,109 +423,66 @@
   <dialog id="settings-dialog" class="modal" aria-labelledby="settings-modal-title">
     <form id="settings-form" method="dialog" class="modal-card">
       <div class="modal-head">
-        <h2 id="settings-modal-title">Cài đặt kết nối AI</h2>
+        <h2 id="settings-modal-title">Cài đặt Fal.ai API</h2>
         <button type="button" id="btn-close-settings" class="btn btn-ghost btn-small">Đóng</button>
       </div>
 
       <div class="modal-body">
         <div class="field">
-          <span class="field-label">Nhà cung cấp mặc định</span>
-          <div class="segmented segmented-2" role="tablist" aria-label="Chọn nhà cung cấp AI">
-            <button type="button" role="tab" id="cfg-tab-cloudflare" class="seg-btn active" aria-selected="true">Cloudflare (Miễn phí)</button>
-            <button type="button" role="tab" id="cfg-tab-gemini" class="seg-btn" aria-selected="false">Google Gemini</button>
+          <div class="label-row">
+            <label for="cfg-fal-key">FAL_API_KEY</label>
+            <button type="button" id="btn-get-key" class="link-btn">Lấy key tại Fal.ai Dashboard</button>
           </div>
-        </div>
-
-        <!-- Cloudflare Workers AI config -->
-        <div id="cfg-panel-cloudflare" class="field-stack">
-          <div class="field">
-            <div class="label-row">
-              <label for="cfg-cf-account">Cloudflare Account ID</label>
-              <button type="button" id="btn-cf-dashboard" class="link-btn">Mở Cloudflare Dashboard</button>
-            </div>
-            <input type="text" id="cfg-cf-account" autocomplete="off" placeholder="Chuỗi 32 ký tự hex (xem trong Workers &amp; Pages → Account ID)">
+          <div class="key-input-wrap">
+            <input type="password" id="cfg-fal-key" autocomplete="off" placeholder="key_id:key_secret">
+            <button type="button" id="btn-toggle-key" class="btn btn-ghost btn-small">Hiện</button>
           </div>
-
-          <div class="field">
-            <div class="label-row">
-              <label for="cfg-cf-token">Cloudflare API Token (Workers AI)</label>
-              <button type="button" id="btn-cf-tokens" class="link-btn">Tạo API Token miễn phí</button>
-            </div>
-            <div class="key-input-wrap">
-              <input type="password" id="cfg-cf-token" autocomplete="off" placeholder="Token có quyền Account → Workers AI → Read/Edit">
-              <button type="button" id="btn-toggle-cf-token" class="btn btn-ghost btn-small">Hiện</button>
-            </div>
-            <p id="cfg-cf-status" class="helper-note">Miễn phí 10.000 Neurons/ngày, không cần thẻ tín dụng. Lưu cục bộ trong AppData.</p>
-          </div>
-
-          <div class="field-grid">
-            <div class="field">
-              <label for="cfg-cf-model">Model FLUX.2 mặc định</label>
-              <select id="cfg-cf-model"></select>
-            </div>
-            <div class="field">
-              <label for="cfg-cf-resolution">Độ phân giải mặc định</label>
-              <select id="cfg-cf-resolution">
-                <option value="768">768 px (Tiết kiệm Neurons)</option>
-                <option value="1024">1024 px (Chi tiết cao)</option>
-              </select>
-            </div>
-          </div>
-        </div>
-
-        <!-- Google Gemini config -->
-        <div id="cfg-panel-gemini" class="field-stack hidden">
-          <div class="field">
-            <div class="label-row">
-              <label for="cfg-api-key">Gemini API Key</label>
-              <button type="button" id="btn-get-key" class="link-btn">Lấy key tại Google AI Studio</button>
-            </div>
-            <div class="key-input-wrap">
-              <input type="password" id="cfg-api-key" autocomplete="off" placeholder="AIza…">
-              <button type="button" id="btn-toggle-key" class="btn btn-ghost btn-small">Hiện</button>
-            </div>
-            <p id="cfg-key-status" class="helper-note">Model ảnh Gemini yêu cầu bật Billing trên AI Studio (hoặc dùng API Base URL proxy).</p>
-          </div>
-
-          <div class="field">
-            <label for="cfg-model">Model mặc định</label>
-            <select id="cfg-model"></select>
-          </div>
-
-          <div class="field">
-            <label for="cfg-custom-model">Model ID tùy chỉnh (để trống nếu dùng danh sách trên)</label>
-            <input type="text" id="cfg-custom-model" placeholder="Ví dụ: gemini-3.1-flash-image-preview">
-          </div>
-
-          <div class="field">
-            <label for="cfg-base-url">API Base URL tùy chỉnh (tùy chọn cho proxy tương thích Gemini)</label>
-            <input type="text" id="cfg-base-url" placeholder="Mặc định: https://generativelanguage.googleapis.com/v1beta/models">
-          </div>
-
-          <div class="field">
-            <label for="cfg-resolution">Độ phân giải mặc định</label>
-            <select id="cfg-resolution">
-              <option value="1K">1K (Nhanh)</option>
-              <option value="2K">2K (Chi tiết)</option>
-              <option value="4K">4K (Cao nhất)</option>
-            </select>
-          </div>
+          <p id="cfg-key-status" class="helper-note">Key được lưu cục bộ trong thư mục AppData của máy, không lưu vào file .skp.</p>
         </div>
 
         <div class="field">
-          <label for="cfg-capture-edge">Cạnh tối đa khi chụp Viewport</label>
-          <select id="cfg-capture-edge">
-            <option value="1024">1024 px</option>
-            <option value="1400">1400 px (Khuyên dùng)</option>
-            <option value="2048">2048 px</option>
-          </select>
+          <label for="cfg-controlnet-mode">Model ControlNet mặc định</label>
+          <select id="cfg-controlnet-mode"></select>
+        </div>
+
+        <div class="field">
+          <label for="cfg-custom-endpoint">Endpoint ControlNet tùy chỉnh (để trống nếu dùng mặc định)</label>
+          <input type="text" id="cfg-custom-endpoint" placeholder="Ví dụ: fal-ai/flux-controlnet">
+        </div>
+
+        <div class="field">
+          <label for="cfg-edit-endpoint">Endpoint Chat sửa ảnh (Image-to-Image)</label>
+          <input type="text" id="cfg-edit-endpoint" placeholder="fal-ai/flux/dev/image-to-image">
+        </div>
+
+        <div class="field-grid">
+          <div class="field">
+            <label for="cfg-steps">Số bước (Steps)</label>
+            <input type="number" id="cfg-steps" min="10" max="50" value="28">
+          </div>
+          <div class="field">
+            <label for="cfg-guidance">Guidance Scale</label>
+            <input type="number" id="cfg-guidance" min="1" max="20" step="0.5" value="3.5">
+          </div>
+          <div class="field">
+            <label for="cfg-timeout">Timeout hàng đợi (giây)</label>
+            <input type="number" id="cfg-timeout" min="30" max="300" step="10" value="180">
+          </div>
+          <div class="field">
+            <label for="cfg-capture-edge">Cạnh tối đa chụp Viewport</label>
+            <select id="cfg-capture-edge">
+              <option value="1024">1024 px</option>
+              <option value="1400">1400 px (Khuyên dùng)</option>
+              <option value="2048">2048 px</option>
+            </select>
+          </div>
         </div>
 
         <p id="cfg-test-result" class="helper-note hidden" role="status" aria-live="polite"></p>
       </div>
 
       <div class="modal-foot">
-        <button type="button" id="btn-test-api" class="btn btn-ghost">Kiểm tra API</button>
+        <button type="button" id="btn-test-api" class="btn btn-ghost">Kiểm tra FAL_API_KEY</button>
         <div class="modal-foot-right">
           <button type="button" id="btn-cancel-settings" class="btn btn-secondary">Hủy</button>
           <button type="submit" id="btn-save-settings" class="btn btn-primary">Lưu cài đặt</button>

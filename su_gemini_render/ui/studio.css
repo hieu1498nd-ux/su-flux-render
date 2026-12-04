@@ -670,6 +670,7 @@ summary:focus-visible {
 select,
 input[type="text"],
 input[type="password"],
+input[type="number"],
 textarea {
   width: 100%;
   background: var(--bg-input);
@@ -677,6 +678,58 @@ textarea {
   border-radius: var(--radius);
   padding: 6px 8px;
   color: var(--text);
+}
+
+input[type="range"] {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* Chat-to-Edit Bar */
+.chat-edit-bar {
+  padding: 9px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.chat-edit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.chat-edit-context {
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-strength-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-strength-wrap input[type="range"] {
+  width: 96px;
+}
+
+.chat-edit-form {
+  display: flex;
+  gap: 8px;
+}
+
+.chat-edit-form input[type="text"] {
+  flex: 1;
 }
 
 select {
